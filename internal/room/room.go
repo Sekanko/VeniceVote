@@ -192,15 +192,9 @@ func (r *room) join(c *conn) error {
 	if err != nil {
 		return err
 	}
-	rows, err := r.hub.st.ListMessages(ctx, r.id)
+	messages, err := r.messages(ctx)
 	if err != nil {
 		return err
-	}
-	messages := make([]api.ChatMessage, 0, len(rows))
-	for _, row := range slices.Backward(rows) {
-		messages = append(messages, api.ChatMessage{
-			Id: row.Message.ID, Author: polls.User(row.User), Body: row.Message.Body, CreatedAt: row.Message.CreatedAt,
-		})
 	}
 
 	s := r.seat(c.user.Id)
@@ -221,6 +215,41 @@ func (r *room) join(c *conn) error {
 	// Gotowa osoba mogła wrócić po odświeżeniu, w trakcie którego spełniły się pozostałe warunki.
 	r.trySpin()
 	return nil
+}
+
+func (r *room) messages(ctx context.Context) ([]api.ChatMessage, error) {
+	rows, err := r.hub.st.ListMessages(ctx, r.id)
+	messages := make([]api.ChatMessage, 0, len(rows))
+	for _, row := range slices.Backward(rows) {
+		messages = append(messages, api.ChatMessage{
+			Id: row.Message.ID, Author: polls.User(row.User), Body: row.Message.Body, CreatedAt: row.Message.CreatedAt,
+		})
+	}
+	return messages, err
+}
+
+// Reload wysyła wszystkim cały stan pokoju od nowa, np. gdy z czatu zniknęła wiadomość.
+func (h *Hub) Reload(pollID string) {
+	r := h.enter(pollID, false)
+	if r == nil {
+		return
+	}
+	defer r.leave()
+	ctx, cancel := context.WithTimeout(h.ctx, dbTimeout)
+	defer cancel()
+	poll, err := h.polls.Load(ctx, pollID)
+	if err != nil {
+		slog.Error("pokój: odczyt ankiety", "err", err)
+		return
+	}
+	messages, err := r.messages(ctx)
+	if err != nil {
+		slog.Error("pokój: odczyt czatu", "err", err)
+		return
+	}
+	for c := range r.conns {
+		c.send(api.ServerSnapshot{Type: api.Snapshot, Poll: polls.View(poll, c.user.Id), Seats: r.presence(), Messages: messages})
+	}
 }
 
 func (r *room) part(c *conn) {

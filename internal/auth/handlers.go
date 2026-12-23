@@ -106,7 +106,7 @@ func (s *Service) finishLogin(ctx context.Context, attempt loginAttempt, code st
 		return "", err
 	}
 
-	session := randomToken()
+	session, admin := randomToken(), flag(isAdmin(ctx, p, tokens))
 	err = s.st.Tx(ctx, func(q *db.Queries) error {
 		if err := q.UpsertUser(ctx, user.row()); err != nil {
 			return err
@@ -118,6 +118,7 @@ func (s *Service) finishLogin(ctx context.Context, attempt loginAttempt, code st
 			IDToken:      s.seal.seal(labelID, []byte(rawID)),
 			CheckedUntil: s.checkedUntil(tokens),
 			ExpiresAt:    s.now().Add(sessionTTL).UnixMilli(),
+			Admin:        admin,
 		})
 	})
 	return session, err

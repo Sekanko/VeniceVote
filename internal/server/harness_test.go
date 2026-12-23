@@ -26,6 +26,7 @@ type app struct {
 	url     string
 	oidc    *oidctest.Server
 	discord *discordtest.Server
+	mails   *mailbox
 	st      *store.Store
 }
 
@@ -39,12 +40,13 @@ func newApp(t *testing.T) *app {
 		oidctest.User{ID: "anna", Name: "Anna", Picture: "https://cdn.discordapp.com/avatars/1/a.png"},
 		oidctest.User{ID: "bartek", Name: "Bartek", Picture: "https://zly.example/x.png"},
 		oidctest.User{ID: "celina", Name: "Żaneta"}, oidctest.User{ID: "dawid", Name: "Dawid"},
-		oidctest.User{ID: "ewa", Name: "Ewa"})
+		oidctest.User{ID: "ewa", Name: "Ewa"}, oidctest.User{ID: "doge", Name: "Marco", Admin: true})
 	provider.Config.Handler = oidc
 	discord := discordtest.New("bot", "sekret", "token")
 	discordURL := httptest.NewServer(discord)
 	t.Cleanup(discordURL.Close)
 
+	mails := newMailbox(t)
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,7 @@ func newApp(t *testing.T) *app {
 	handler, err := server.New(ctx, config.Config{
 		PublicURL: backend.URL, Issuer: provider.URL, ClientID: "venicevote", ClientSecret: "tajne",
 		SecretKey: bytes.Repeat([]byte{7}, 32),
+		Mail:      config.Mail{Host: "127.0.0.1", Port: mails.port, From: "VeniceVote <no-reply@example.pl>", Contact: "kontakt@example.pl"},
 		Discord:   config.Discord{URL: discordURL.URL, ClientID: "bot", ClientSecret: "sekret", BotToken: "token"},
 	}, st)
 	if err != nil {
@@ -62,7 +65,7 @@ func newApp(t *testing.T) *app {
 	}
 	backend.Config.Handler = handler
 	t.Cleanup(func() { cancel(); backend.Close(); st.Close() })
-	return &app{t: t, url: backend.URL, oidc: oidc, discord: discord, st: st}
+	return &app{t: t, url: backend.URL, oidc: oidc, discord: discord, mails: mails, st: st}
 }
 
 // client to jedna przeglądarka: ma własne ciasteczka i nie podąża sama za przekierowaniami.

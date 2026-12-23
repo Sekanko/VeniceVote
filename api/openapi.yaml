@@ -72,6 +72,78 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/User" }
         default: { $ref: "#/components/responses/Error" }
+  /api/reports:
+    post:
+      operationId: createReport
+      tags: [reports]
+      security: []
+      description: |
+        Zgłoszenie nielegalnej treści, także bez logowania. Z `pollId` (i `messageId`) dołączamy jej kopię;
+        bez nich trzeba podać `location`. Kto poda e-mail, dostanie potwierdzenie i decyzję.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReportInput" }
+      responses:
+        "201":
+          description: Przyjęto
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReportReceipt" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listReports
+      tags: [reports]
+      description: Dla administratora. Najpierw nierozpatrzone, potem ostatnie decyzje.
+      responses:
+        "200":
+          description: Zgłoszenia
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Report" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/reports/{number}/decision:
+    parameters:
+      - { name: number, in: path, required: true, schema: { type: integer, format: int64 } }
+    post:
+      operationId: decideReport
+      tags: [reports]
+      description: Dla administratora. Uznanie zgłoszenia usuwa wskazaną wiadomość albo całą ankietę.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecisionInput" }
+      responses:
+        "204": { description: Zapisano }
+        default: { $ref: "#/components/responses/Error" }
+  /api/removals:
+    get:
+      operationId: listRemovals
+      tags: [reports]
+      description: Moje treści usunięte przez administratora, z uzasadnieniem (art. 17 aktu o usługach cyfrowych).
+      responses:
+        "200":
+          description: Jeszcze niezamknięte uzasadnienia
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Removal" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/removals/{number}:
+    parameters:
+      - { name: number, in: path, required: true, schema: { type: integer, format: int64 } }
+    delete:
+      operationId: dismissRemoval
+      tags: [reports]
+      description: Zamyka przeczytane uzasadnienie.
+      responses:
+        "204": { description: Zamknięto }
+        default: { $ref: "#/components/responses/Error" }
   /api/users:
     get:
       operationId: searchUsers
@@ -466,6 +538,66 @@ components:
         deleted:
           type: boolean
           description: Konto usunięte; tej osoby nie da się już przypisać
+        admin:
+          type: boolean
+          description: Rozpatruje zgłoszenia treści; tylko w odpowiedzi `/api/me`
+    ReportCategory:
+      type: string
+      enum: [hate, threats, privacy, sexual, minors, spam, other]
+    ReportInput:
+      type: object
+      required: [category, reason, goodFaith]
+      properties:
+        category: { $ref: "#/components/schemas/ReportCategory" }
+        reason: { type: string, minLength: 10, maxLength: 2000 }
+        location: { type: string, maxLength: 500, description: Gdzie jest treść; wymagane bez `pollId` }
+        pollId: { type: string }
+        messageId: { type: string }
+        name: { type: string, maxLength: 100 }
+        email: { type: string, maxLength: 254 }
+        goodFaith: { type: boolean, description: Oświadczenie o dobrej wierze; musi być `true` }
+    ReportReceipt:
+      type: object
+      required: [number]
+      properties:
+        number: { type: integer, format: int64 }
+    Report:
+      type: object
+      required: [number, category, reason, location, content, hasTarget, wholePoll, author, name, email, createdAt, statement, removed]
+      properties:
+        number: { type: integer, format: int64 }
+        category: { $ref: "#/components/schemas/ReportCategory" }
+        reason: { type: string }
+        location: { type: string }
+        content: { type: string, description: Kopia z chwili zgłoszenia; pusta, gdy treści już nie było }
+        hasTarget: { type: boolean, description: Czy uznanie zgłoszenia usunie wskazaną treść }
+        wholePoll: { type: boolean, description: Zgłoszono całą ankietę, a nie wiadomość }
+        author: { type: string, description: Nazwa autora treści; pusta, gdy nieznany albo usunął konto }
+        name: { type: string }
+        email: { type: string }
+        createdAt: { type: integer, format: int64 }
+        decision: { $ref: "#/components/schemas/ReportDecision" }
+        statement: { type: string }
+        decidedAt: { type: integer, format: int64 }
+        removed: { type: boolean }
+    ReportDecision:
+      type: string
+      enum: [upheld, rejected]
+    DecisionInput:
+      type: object
+      required: [decision, statement]
+      properties:
+        decision: { $ref: "#/components/schemas/ReportDecision" }
+        statement: { type: string, minLength: 10, maxLength: 2000 }
+    Removal:
+      type: object
+      required: [number, content, message, statement, decidedAt]
+      properties:
+        number: { type: integer, format: int64 }
+        content: { type: string }
+        message: { type: boolean, description: Wiadomość na czacie; inaczej cała ankieta }
+        statement: { type: string }
+        decidedAt: { type: integer, format: int64 }
     VoteRule:
       type: object
       description: |

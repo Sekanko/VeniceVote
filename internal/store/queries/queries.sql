@@ -24,8 +24,8 @@ SELECT * FROM users WHERE ghost = 0 AND id IN (sqlc.slice(ids));
 DELETE FROM users WHERE id = ?;
 
 -- name: InsertSession :exec
-INSERT INTO sessions (token_hash, user_id, refresh_token, id_token, checked_until, expires_at)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO sessions (token_hash, user_id, refresh_token, id_token, checked_until, expires_at, admin)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetSession :one
 SELECT sqlc.embed(sessions), sqlc.embed(users)
@@ -33,7 +33,7 @@ FROM sessions JOIN users ON users.id = sessions.user_id
 WHERE token_hash = ? AND expires_at > sqlc.arg(now);
 
 -- name: RenewSession :exec
-UPDATE sessions SET refresh_token = ?, id_token = ?, checked_until = ? WHERE token_hash = ?;
+UPDATE sessions SET refresh_token = ?, id_token = ?, checked_until = ?, admin = ? WHERE token_hash = ?;
 
 -- name: PostponeSessionCheck :exec
 UPDATE sessions SET checked_until = ? WHERE token_hash = ?;
@@ -275,3 +275,52 @@ UPDATE poll_announcements SET sent_at = ?, problem = '' WHERE poll_id = ?;
 
 -- name: MarkAnnouncementFailed :exec
 UPDATE poll_announcements SET problem = ?, attempts = ?, next_try_at = ? WHERE poll_id = ? AND sent_at IS NULL;
+
+-- name: InsertReport :one
+INSERT INTO reports (category, reason, location, poll_id, message_id, content, author_id, name, email, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING number;
+
+-- name: CountOpenReports :one
+SELECT count(*) FROM reports WHERE decided_at IS NULL;
+
+-- name: GetReport :one
+SELECT * FROM reports WHERE number = ?;
+
+-- name: ListReports :many
+SELECT sqlc.embed(reports), users.display_name AS author_name
+FROM reports LEFT JOIN users ON users.id = reports.author_id
+ORDER BY reports.decided_at IS NOT NULL, reports.number DESC LIMIT 250;
+
+-- name: DecideReport :exec
+UPDATE reports SET decision = ?, statement = ?, decided_at = ?, removed = ? WHERE number = ?;
+
+-- name: DeleteOldReports :exec
+DELETE FROM reports WHERE decided_at < ?;
+
+-- name: ListRemovals :many
+SELECT * FROM reports WHERE author_id = ? AND removed = 1 AND dismissed_at IS NULL ORDER BY number DESC;
+
+-- name: DismissRemoval :execrows
+UPDATE reports SET dismissed_at = ? WHERE number = ? AND author_id = ? AND removed = 1;
+
+-- name: GetMessage :one
+SELECT * FROM messages WHERE id = ? AND poll_id = ?;
+
+-- name: DeleteMessage :execrows
+DELETE FROM messages WHERE id = ? AND poll_id = ?;
+
+-- name: DeletePoll :execrows
+DELETE FROM polls WHERE id = ?;
+
+-- name: InsertMail :exec
+INSERT INTO mails (recipient, subject, body) VALUES (?, ?, ?);
+
+-- name: ListDueMails :many
+SELECT * FROM mails WHERE next_try_at <= ? ORDER BY id LIMIT 20;
+
+-- name: PostponeMail :exec
+UPDATE mails SET attempts = attempts + 1, next_try_at = ? WHERE id = ?;
+
+-- name: DeleteMail :exec
+DELETE FROM mails WHERE id = ?;

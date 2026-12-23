@@ -36,6 +36,9 @@ const (
 	labelRefresh = "refresh"
 	labelID      = "id"
 	labelLogin   = "login"
+
+	// adminRole z SekankoAuth pozwala rozpatrywać zgłoszenia treści.
+	adminRole = "ROLE_ADMIN"
 )
 
 type Service struct {
@@ -163,8 +166,31 @@ func (s *Service) loadProfile(ctx context.Context, p *provider, token *oauth2.To
 
 // Session to zalogowany użytkownik i skrót tokenu, którym się przedstawił.
 type Session struct {
-	User db.User
-	hash []byte
+	User  db.User
+	Admin bool
+	hash  []byte
+}
+
+// isAdmin czyta role z access tokenu: SekankoAuth nie podaje ich nigdzie indziej.
+func isAdmin(ctx context.Context, p *provider, token *oauth2.Token) bool {
+	verified, err := p.Verifier(&oidc.Config{SkipClientIDCheck: true}).Verify(ctx, token.AccessToken)
+	var claims struct {
+		Roles []string `json:"roles"`
+	}
+	if err == nil {
+		err = verified.Claims(&claims)
+	}
+	if err != nil {
+		slog.Warn("nie udało się odczytać ról", "err", err)
+	}
+	return err == nil && slices.Contains(claims.Roles, adminRole)
+}
+
+func flag(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // Authenticate rozpoznaje sesję z ciasteczka albo z nagłówka Authorization.
@@ -188,7 +214,7 @@ func (s *Service) resolve(ctx context.Context, hash []byte) (Session, error) {
 		return Session{}, err
 	}
 	if row.Session.CheckedUntil > s.now().UnixMilli() {
-		return Session{User: row.User, hash: hash}, nil
+		return Session{User: row.User, Admin: row.Session.Admin != 0, hash: hash}, nil
 	}
 	// Refresh token jest jednorazowy, więc równoległe żądania tej sesji czekają na jedno odświeżenie.
 	// Odświeżenie nie może się przerwać razem z żądaniem: nowy token by przepadł.
@@ -203,7 +229,7 @@ func (s *Service) resolve(ctx context.Context, hash []byte) (Session, error) {
 	if row, err = s.load(ctx, hash); err != nil {
 		return Session{}, err
 	}
-	return Session{User: row.User, hash: hash}, nil
+	return Session{User: row.User, Admin: row.Session.Admin != 0, hash: hash}, nil
 }
 
 func (s *Service) load(ctx context.Context, hash []byte) (db.GetSessionRow, error) {
@@ -250,6 +276,7 @@ func (s *Service) refresh(ctx context.Context, hash []byte) error {
 		RefreshToken: s.seal.seal(labelRefresh, []byte(token.RefreshToken)),
 		IDToken:      idToken,
 		CheckedUntil: s.checkedUntil(token),
+		Admin:        flag(isAdmin(ctx, p, token)),
 		TokenHash:    hash,
 	})
 	if err != nil {

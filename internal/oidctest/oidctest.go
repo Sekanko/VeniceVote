@@ -20,7 +20,10 @@ import (
 	"github.com/go-jose/go-jose/v4"
 )
 
-type User struct{ ID, Name, Picture string }
+type User struct {
+	ID, Name, Picture string
+	Admin             bool
+}
 
 type grant struct {
 	user                         User
@@ -190,7 +193,14 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	if nonce != "" {
 		claims["nonce"] = nonce
 	}
-	access, refresh := rand.Text(), rand.Text()
+	roles := []string{"ROLE_USER"}
+	if user.Admin {
+		roles = append(roles, "ROLE_ADMIN")
+	}
+	access := s.Sign("at+jwt", map[string]any{
+		"iss": s.Issuer, "sub": user.ID, "aud": s.ClientID, "exp": now.Add(s.AccessTTL).Unix(), "jti": rand.Text(), "roles": roles,
+	})
+	refresh := rand.Text()
 	s.access[access], s.refresh[refresh] = user, user
 	reply(w, map[string]any{
 		"access_token": access, "refresh_token": refresh, "id_token": s.Sign("JWT", claims),

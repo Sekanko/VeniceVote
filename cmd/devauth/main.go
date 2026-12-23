@@ -23,6 +23,7 @@ func main() {
 		{ID: playerID(2), Name: "Bartek Dandolo"},
 		{ID: playerID(3), Name: "Celina Łoredan"},
 		{ID: playerID(4), Name: "Dawid Mocenigo"},
+		{ID: playerID(5), Name: "Marco Foscari", Admin: true}, // rozpatruje zgłoszenia
 	}
 	for n := range *extra {
 		users = append(users, oidctest.User{ID: playerID(1000 + n), Name: fmt.Sprintf("Gracz %03d", n+1)})

@@ -103,6 +103,57 @@ func (e PollStatus) Valid() bool {
 	}
 }
 
+// Defines values for ReportCategory.
+const (
+	Hate    ReportCategory = "hate"
+	Minors  ReportCategory = "minors"
+	Other   ReportCategory = "other"
+	Privacy ReportCategory = "privacy"
+	Sexual  ReportCategory = "sexual"
+	Spam    ReportCategory = "spam"
+	Threats ReportCategory = "threats"
+)
+
+// Valid indicates whether the value is a known member of the ReportCategory enum.
+func (e ReportCategory) Valid() bool {
+	switch e {
+	case Hate:
+		return true
+	case Minors:
+		return true
+	case Other:
+		return true
+	case Privacy:
+		return true
+	case Sexual:
+		return true
+	case Spam:
+		return true
+	case Threats:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReportDecision.
+const (
+	Rejected ReportDecision = "rejected"
+	Upheld   ReportDecision = "upheld"
+)
+
+// Valid indicates whether the value is a known member of the ReportDecision enum.
+func (e ReportDecision) Valid() bool {
+	switch e {
+	case Rejected:
+		return true
+	case Upheld:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ServerChatType.
 const (
 	ServerChatTypeChat ServerChatType = "chat"
@@ -265,6 +316,12 @@ type ClientReady struct {
 
 // ClientReadyType defines model for ClientReady.Type.
 type ClientReadyType string
+
+// DecisionInput defines model for DecisionInput.
+type DecisionInput struct {
+	Decision  ReportDecision `json:"decision"`
+	Statement string         `json:"statement"`
+}
 
 // Discord defines model for Discord.
 type Discord struct {
@@ -464,6 +521,70 @@ type PollSummary struct {
 	Winner *string `json:"winner,omitempty"`
 }
 
+// Removal defines model for Removal.
+type Removal struct {
+	Content   string `json:"content"`
+	DecidedAt int64  `json:"decidedAt"`
+
+	// Message Wiadomość na czacie; inaczej cała ankieta
+	Message   bool   `json:"message"`
+	Number    int64  `json:"number"`
+	Statement string `json:"statement"`
+}
+
+// Report defines model for Report.
+type Report struct {
+	// Author Nazwa autora treści; pusta
+	Author   string         `json:"author"`
+	Category ReportCategory `json:"category"`
+
+	// Content Kopia z chwili zgłoszenia; pusta
+	Content   string          `json:"content"`
+	CreatedAt int64           `json:"createdAt"`
+	DecidedAt *int64          `json:"decidedAt,omitempty"`
+	Decision  *ReportDecision `json:"decision,omitempty"`
+	Email     string          `json:"email"`
+
+	// HasTarget Czy uznanie zgłoszenia usunie wskazaną treść
+	HasTarget bool   `json:"hasTarget"`
+	Location  string `json:"location"`
+	Name      string `json:"name"`
+	Number    int64  `json:"number"`
+	Reason    string `json:"reason"`
+	Removed   bool   `json:"removed"`
+	Statement string `json:"statement"`
+
+	// WholePoll Zgłoszono całą ankietę
+	WholePoll bool `json:"wholePoll"`
+}
+
+// ReportCategory defines model for ReportCategory.
+type ReportCategory string
+
+// ReportDecision defines model for ReportDecision.
+type ReportDecision string
+
+// ReportInput defines model for ReportInput.
+type ReportInput struct {
+	Category ReportCategory `json:"category"`
+	Email    *string        `json:"email,omitempty"`
+
+	// GoodFaith Oświadczenie o dobrej wierze; musi być `true`
+	GoodFaith bool `json:"goodFaith"`
+
+	// Location Gdzie jest treść; wymagane bez `pollId`
+	Location  *string `json:"location,omitempty"`
+	MessageId *string `json:"messageId,omitempty"`
+	Name      *string `json:"name,omitempty"`
+	PollId    *string `json:"pollId,omitempty"`
+	Reason    string  `json:"reason"`
+}
+
+// ReportReceipt defines model for ReportReceipt.
+type ReportReceipt struct {
+	Number int64 `json:"number"`
+}
+
 // Seat Osoba obecna w pokoju
 type Seat struct {
 	Ready bool `json:"ready"`
@@ -574,6 +695,8 @@ type TemplateInput struct {
 
 // User defines model for User.
 type User struct {
+	// Admin Rozpatruje zgłoszenia treści; tylko w odpowiedzi `/api/me`
+	Admin     *bool   `json:"admin,omitempty"`
 	AvatarUrl *string `json:"avatarUrl,omitempty"`
 
 	// Deleted Konto usunięte; tej osoby nie da się już przypisać
@@ -634,6 +757,12 @@ type SetEntriesJSONRequestBody = EntriesInput
 
 // VoteJSONRequestBody defines body for Vote for application/json ContentType.
 type VoteJSONRequestBody = VoteInput
+
+// CreateReportJSONRequestBody defines body for CreateReport for application/json ContentType.
+type CreateReportJSONRequestBody = ReportInput
+
+// DecideReportJSONRequestBody defines body for DecideReport for application/json ContentType.
+type DecideReportJSONRequestBody = DecisionInput
 
 // CreateTemplateJSONRequestBody defines body for CreateTemplate for application/json ContentType.
 type CreateTemplateJSONRequestBody = TemplateInput
@@ -1079,6 +1208,21 @@ type ServerInterface interface {
 
 	// (POST /api/polls/{id}/vote)
 	Vote(w http.ResponseWriter, r *http.Request, id Id)
+
+	// (GET /api/removals)
+	ListRemovals(w http.ResponseWriter, r *http.Request)
+
+	// (DELETE /api/removals/{number})
+	DismissRemoval(w http.ResponseWriter, r *http.Request, number int64)
+
+	// (GET /api/reports)
+	ListReports(w http.ResponseWriter, r *http.Request)
+
+	// (POST /api/reports)
+	CreateReport(w http.ResponseWriter, r *http.Request)
+
+	// (POST /api/reports/{number}/decision)
+	DecideReport(w http.ResponseWriter, r *http.Request, number int64)
 
 	// (GET /api/templates)
 	ListTemplates(w http.ResponseWriter, r *http.Request)
@@ -1561,6 +1705,100 @@ func (siw *ServerInterfaceWrapper) Vote(w http.ResponseWriter, r *http.Request) 
 	handler.ServeHTTP(w, r)
 }
 
+// ListRemovals operation middleware
+func (siw *ServerInterfaceWrapper) ListRemovals(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListRemovals(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DismissRemoval operation middleware
+func (siw *ServerInterfaceWrapper) DismissRemoval(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "number" -------------
+	var number int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "number", r.PathValue("number"), &number, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "number", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DismissRemoval(w, r, number)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListReports operation middleware
+func (siw *ServerInterfaceWrapper) ListReports(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListReports(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateReport operation middleware
+func (siw *ServerInterfaceWrapper) CreateReport(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateReport(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DecideReport operation middleware
+func (siw *ServerInterfaceWrapper) DecideReport(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "number" -------------
+	var number int64
+
+	err = runtime.BindStyledParameterWithOptions("simple", "number", r.PathValue("number"), &number, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "number", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DecideReport(w, r, number)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListTemplates operation middleware
 func (siw *ServerInterfaceWrapper) ListTemplates(w http.ResponseWriter, r *http.Request) {
 
@@ -1822,6 +2060,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/health", wrapper.GetHealth)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/me", wrapper.GetMe)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/reports", wrapper.ListReports)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/reports", wrapper.CreateReport)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/reports/{number}/decision", wrapper.DecideReport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/removals", wrapper.ListRemovals)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/removals/{number}", wrapper.DismissRemoval)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/users", wrapper.SearchUsers)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/polls", wrapper.ListPolls)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls", wrapper.CreatePoll)
@@ -2513,6 +2756,188 @@ func (response VotedefaultJSONResponse) VisitVoteResponse(w http.ResponseWriter)
 	return err
 }
 
+type ListRemovalsRequestObject struct {
+}
+
+type ListRemovalsResponseObject interface {
+	VisitListRemovalsResponse(w http.ResponseWriter) error
+}
+
+type ListRemovals200JSONResponse []Removal
+
+func (response ListRemovals200JSONResponse) VisitListRemovalsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRemovalsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListRemovalsdefaultJSONResponse) VisitListRemovalsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DismissRemovalRequestObject struct {
+	Number int64 `json:"number"`
+}
+
+type DismissRemovalResponseObject interface {
+	VisitDismissRemovalResponse(w http.ResponseWriter) error
+}
+
+type DismissRemoval204Response struct {
+}
+
+func (response DismissRemoval204Response) VisitDismissRemovalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DismissRemovaldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DismissRemovaldefaultJSONResponse) VisitDismissRemovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListReportsRequestObject struct {
+}
+
+type ListReportsResponseObject interface {
+	VisitListReportsResponse(w http.ResponseWriter) error
+}
+
+type ListReports200JSONResponse []Report
+
+func (response ListReports200JSONResponse) VisitListReportsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListReportsdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response ListReportsdefaultJSONResponse) VisitListReportsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateReportRequestObject struct {
+	Body *CreateReportJSONRequestBody
+}
+
+type CreateReportResponseObject interface {
+	VisitCreateReportResponse(w http.ResponseWriter) error
+}
+
+type CreateReport201JSONResponse ReportReceipt
+
+func (response CreateReport201JSONResponse) VisitCreateReportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateReportdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response CreateReportdefaultJSONResponse) VisitCreateReportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideReportRequestObject struct {
+	Number int64 `json:"number"`
+	Body   *DecideReportJSONRequestBody
+}
+
+type DecideReportResponseObject interface {
+	VisitDecideReportResponse(w http.ResponseWriter) error
+}
+
+type DecideReport204Response struct {
+}
+
+func (response DecideReport204Response) VisitDecideReportResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DecideReportdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DecideReportdefaultJSONResponse) VisitDecideReportResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListTemplatesRequestObject struct {
 }
 
@@ -2797,6 +3222,21 @@ type StrictServerInterface interface {
 
 	// (POST /api/polls/{id}/vote)
 	Vote(ctx context.Context, request VoteRequestObject) (VoteResponseObject, error)
+
+	// (GET /api/removals)
+	ListRemovals(ctx context.Context, request ListRemovalsRequestObject) (ListRemovalsResponseObject, error)
+
+	// (DELETE /api/removals/{number})
+	DismissRemoval(ctx context.Context, request DismissRemovalRequestObject) (DismissRemovalResponseObject, error)
+
+	// (GET /api/reports)
+	ListReports(ctx context.Context, request ListReportsRequestObject) (ListReportsResponseObject, error)
+
+	// (POST /api/reports)
+	CreateReport(ctx context.Context, request CreateReportRequestObject) (CreateReportResponseObject, error)
+
+	// (POST /api/reports/{number}/decision)
+	DecideReport(ctx context.Context, request DecideReportRequestObject) (DecideReportResponseObject, error)
 
 	// (GET /api/templates)
 	ListTemplates(ctx context.Context, request ListTemplatesRequestObject) (ListTemplatesResponseObject, error)
@@ -3354,6 +3794,144 @@ func (sh *strictHandler) Vote(w http.ResponseWriter, r *http.Request, id Id) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(VoteResponseObject); ok {
 		if err := validResponse.VisitVoteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListRemovals operation middleware
+func (sh *strictHandler) ListRemovals(w http.ResponseWriter, r *http.Request) {
+	var request ListRemovalsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListRemovals(ctx, request.(ListRemovalsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListRemovals")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListRemovalsResponseObject); ok {
+		if err := validResponse.VisitListRemovalsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DismissRemoval operation middleware
+func (sh *strictHandler) DismissRemoval(w http.ResponseWriter, r *http.Request, number int64) {
+	var request DismissRemovalRequestObject
+
+	request.Number = number
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DismissRemoval(ctx, request.(DismissRemovalRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DismissRemoval")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DismissRemovalResponseObject); ok {
+		if err := validResponse.VisitDismissRemovalResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListReports operation middleware
+func (sh *strictHandler) ListReports(w http.ResponseWriter, r *http.Request) {
+	var request ListReportsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListReports(ctx, request.(ListReportsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListReports")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListReportsResponseObject); ok {
+		if err := validResponse.VisitListReportsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateReport operation middleware
+func (sh *strictHandler) CreateReport(w http.ResponseWriter, r *http.Request) {
+	var request CreateReportRequestObject
+
+	var body CreateReportJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateReport(ctx, request.(CreateReportRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateReport")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateReportResponseObject); ok {
+		if err := validResponse.VisitCreateReportResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DecideReport operation middleware
+func (sh *strictHandler) DecideReport(w http.ResponseWriter, r *http.Request, number int64) {
+	var request DecideReportRequestObject
+
+	request.Number = number
+
+	var body DecideReportJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DecideReport(ctx, request.(DecideReportRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DecideReport")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DecideReportResponseObject); ok {
+		if err := validResponse.VisitDecideReportResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

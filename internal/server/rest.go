@@ -11,17 +11,21 @@ import (
 	"github.com/Sekanko/VeniceVote/internal/apperr"
 	"github.com/Sekanko/VeniceVote/internal/auth"
 	"github.com/Sekanko/VeniceVote/internal/limit"
+	"github.com/Sekanko/VeniceVote/internal/moderation"
 	"github.com/Sekanko/VeniceVote/internal/polls"
 	"github.com/Sekanko/VeniceVote/internal/store"
 )
 
 // rest łączy wygenerowany interfejs REST z logiką. Zasady ankiet są w pakiecie polls.
 type rest struct {
-	st       *store.Store
-	polls    *polls.Service
-	announce *announce.Service
-	searches *limit.PerUser
+	st         *store.Store
+	polls      *polls.Service
+	announce   *announce.Service
+	searches   *limit.PerUser
+	moderation *moderation.Service
 }
+
+var errNotAdmin = &apperr.Error{Status: http.StatusForbidden, Code: "not_admin", Message: "Może to zrobić tylko administrator."}
 
 func (h *rest) register(mux *http.ServeMux) {
 	badRequest := func(w http.ResponseWriter, r *http.Request, err error) {
@@ -41,7 +45,12 @@ func (h *rest) GetHealth(context.Context, api.GetHealthRequestObject) (api.GetHe
 }
 
 func (h *rest) GetMe(ctx context.Context, _ api.GetMeRequestObject) (api.GetMeResponseObject, error) {
-	return api.GetMe200JSONResponse(me(ctx)), nil
+	user := me(ctx)
+	if auth.FromContext(ctx).Admin {
+		admin := true
+		user.Admin = &admin
+	}
+	return api.GetMe200JSONResponse(user), nil
 }
 
 func (h *rest) SearchUsers(ctx context.Context, r api.SearchUsersRequestObject) (api.SearchUsersResponseObject, error) {
@@ -162,4 +171,33 @@ func (h *rest) UpdateTemplate(ctx context.Context, r api.UpdateTemplateRequestOb
 
 func (h *rest) DeleteTemplate(ctx context.Context, r api.DeleteTemplateRequestObject) (api.DeleteTemplateResponseObject, error) {
 	return api.DeleteTemplate204Response{}, h.polls.DeleteTemplate(ctx, me(ctx).Id, r.Id)
+}
+
+func (h *rest) CreateReport(ctx context.Context, r api.CreateReportRequestObject) (api.CreateReportResponseObject, error) {
+	number, err := h.moderation.Submit(ctx, *r.Body)
+	return api.CreateReport201JSONResponse{Number: number}, err
+}
+
+func (h *rest) ListReports(ctx context.Context, _ api.ListReportsRequestObject) (api.ListReportsResponseObject, error) {
+	if !auth.FromContext(ctx).Admin {
+		return nil, errNotAdmin
+	}
+	reports, err := h.moderation.List(ctx)
+	return api.ListReports200JSONResponse(reports), err
+}
+
+func (h *rest) DecideReport(ctx context.Context, r api.DecideReportRequestObject) (api.DecideReportResponseObject, error) {
+	if !auth.FromContext(ctx).Admin {
+		return nil, errNotAdmin
+	}
+	return api.DecideReport204Response{}, h.moderation.Decide(ctx, r.Number, *r.Body)
+}
+
+func (h *rest) ListRemovals(ctx context.Context, _ api.ListRemovalsRequestObject) (api.ListRemovalsResponseObject, error) {
+	removals, err := h.moderation.Removals(ctx, me(ctx).Id)
+	return api.ListRemovals200JSONResponse(removals), err
+}
+
+func (h *rest) DismissRemoval(ctx context.Context, r api.DismissRemovalRequestObject) (api.DismissRemovalResponseObject, error) {
+	return api.DismissRemoval204Response{}, h.moderation.Dismiss(ctx, me(ctx).Id, r.Number)
 }

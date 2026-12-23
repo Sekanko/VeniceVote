@@ -15,6 +15,15 @@ type DiscordGuild struct {
 	ChannelID string
 }
 
+type Mail struct {
+	ID        int64
+	Recipient string
+	Subject   string
+	Body      string
+	Attempts  int64
+	NextTryAt int64
+}
+
 type Message struct {
 	ID        string
 	PollID    string
@@ -80,6 +89,25 @@ type ProcessedEvent struct {
 	ProcessedAt int64
 }
 
+type Report struct {
+	Number      int64
+	Category    string
+	Reason      string
+	Location    string
+	PollID      string
+	MessageID   string
+	Content     string
+	AuthorID    sql.NullString
+	Name        string
+	Email       string
+	CreatedAt   int64
+	Decision    sql.NullString
+	Statement   string
+	DecidedAt   sql.NullInt64
+	Removed     int64
+	DismissedAt sql.NullInt64
+}
+
 type Session struct {
 	TokenHash    []byte
 	UserID       string
@@ -87,6 +115,7 @@ type Session struct {
 	IDToken      []byte
 	CheckedUntil int64
 	ExpiresAt    int64
+	Admin        int64
 }
 
 type Spin struct {

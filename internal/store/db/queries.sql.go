@@ -27,6 +27,17 @@ func (q *Queries) AddParticipant(ctx context.Context, arg AddParticipantParams) 
 	return err
 }
 
+const countOpenReports = `-- name: CountOpenReports :one
+SELECT count(*) FROM reports WHERE decided_at IS NULL
+`
+
+func (q *Queries) CountOpenReports(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenReports)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPollsSince = `-- name: CountPollsSince :one
 SELECT count(*) FROM polls WHERE owner_id = ? AND created_at > ?2
 `
@@ -52,6 +63,29 @@ func (q *Queries) CountTemplates(ctx context.Context, ownerID string) (int64, er
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const decideReport = `-- name: DecideReport :exec
+UPDATE reports SET decision = ?, statement = ?, decided_at = ?, removed = ? WHERE number = ?
+`
+
+type DecideReportParams struct {
+	Decision  sql.NullString
+	Statement string
+	DecidedAt sql.NullInt64
+	Removed   int64
+	Number    int64
+}
+
+func (q *Queries) DecideReport(ctx context.Context, arg DecideReportParams) error {
+	_, err := q.db.ExecContext(ctx, decideReport,
+		arg.Decision,
+		arg.Statement,
+		arg.DecidedAt,
+		arg.Removed,
+		arg.Number,
+	)
+	return err
 }
 
 const deleteAnnouncement = `-- name: DeleteAnnouncement :exec
@@ -89,12 +123,47 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context, expiresAt int64) er
 	return err
 }
 
+const deleteMail = `-- name: DeleteMail :exec
+DELETE FROM mails WHERE id = ?
+`
+
+func (q *Queries) DeleteMail(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, deleteMail, id)
+	return err
+}
+
+const deleteMessage = `-- name: DeleteMessage :execrows
+DELETE FROM messages WHERE id = ? AND poll_id = ?
+`
+
+type DeleteMessageParams struct {
+	ID     string
+	PollID string
+}
+
+func (q *Queries) DeleteMessage(ctx context.Context, arg DeleteMessageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteMessage, arg.ID, arg.PollID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteOldEvents = `-- name: DeleteOldEvents :exec
 DELETE FROM processed_events WHERE processed_at < ?
 `
 
 func (q *Queries) DeleteOldEvents(ctx context.Context, processedAt int64) error {
 	_, err := q.db.ExecContext(ctx, deleteOldEvents, processedAt)
+	return err
+}
+
+const deleteOldReports = `-- name: DeleteOldReports :exec
+DELETE FROM reports WHERE decided_at < ?
+`
+
+func (q *Queries) DeleteOldReports(ctx context.Context, decidedAt sql.NullInt64) error {
+	_, err := q.db.ExecContext(ctx, deleteOldReports, decidedAt)
 	return err
 }
 
@@ -130,6 +199,18 @@ func (q *Queries) DeleteParticipants(ctx context.Context, pollID string) error {
 	return err
 }
 
+const deletePoll = `-- name: DeletePoll :execrows
+DELETE FROM polls WHERE id = ?
+`
+
+func (q *Queries) DeletePoll(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePoll, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM sessions WHERE token_hash = ?
 `
@@ -163,6 +244,24 @@ DELETE FROM users WHERE id = ?
 func (q *Queries) DeleteUser(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteUser, id)
 	return err
+}
+
+const dismissRemoval = `-- name: DismissRemoval :execrows
+UPDATE reports SET dismissed_at = ? WHERE number = ? AND author_id = ? AND removed = 1
+`
+
+type DismissRemovalParams struct {
+	DismissedAt sql.NullInt64
+	Number      int64
+	AuthorID    sql.NullString
+}
+
+func (q *Queries) DismissRemoval(ctx context.Context, arg DismissRemovalParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dismissRemoval, arg.DismissedAt, arg.Number, arg.AuthorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getAnnouncement = `-- name: GetAnnouncement :one
@@ -209,6 +308,28 @@ func (q *Queries) GetDiscordGuild(ctx context.Context, arg GetDiscordGuildParams
 	return i, err
 }
 
+const getMessage = `-- name: GetMessage :one
+SELECT id, poll_id, user_id, body, created_at FROM messages WHERE id = ? AND poll_id = ?
+`
+
+type GetMessageParams struct {
+	ID     string
+	PollID string
+}
+
+func (q *Queries) GetMessage(ctx context.Context, arg GetMessageParams) (Message, error) {
+	row := q.db.QueryRowContext(ctx, getMessage, arg.ID, arg.PollID)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.PollID,
+		&i.UserID,
+		&i.Body,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getPoll = `-- name: GetPoll :one
 SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
 FROM polls JOIN users ON users.id = polls.owner_id
@@ -241,8 +362,36 @@ func (q *Queries) GetPoll(ctx context.Context, id string) (GetPollRow, error) {
 	return i, err
 }
 
+const getReport = `-- name: GetReport :one
+SELECT number, category, reason, location, poll_id, message_id, content, author_id, name, email, created_at, decision, statement, decided_at, removed, dismissed_at FROM reports WHERE number = ?
+`
+
+func (q *Queries) GetReport(ctx context.Context, number int64) (Report, error) {
+	row := q.db.QueryRowContext(ctx, getReport, number)
+	var i Report
+	err := row.Scan(
+		&i.Number,
+		&i.Category,
+		&i.Reason,
+		&i.Location,
+		&i.PollID,
+		&i.MessageID,
+		&i.Content,
+		&i.AuthorID,
+		&i.Name,
+		&i.Email,
+		&i.CreatedAt,
+		&i.Decision,
+		&i.Statement,
+		&i.DecidedAt,
+		&i.Removed,
+		&i.DismissedAt,
+	)
+	return i, err
+}
+
 const getSession = `-- name: GetSession :one
-SELECT sessions.token_hash, sessions.user_id, sessions.refresh_token, sessions.id_token, sessions.checked_until, sessions.expires_at, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
+SELECT sessions.token_hash, sessions.user_id, sessions.refresh_token, sessions.id_token, sessions.checked_until, sessions.expires_at, sessions.admin, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
 FROM sessions JOIN users ON users.id = sessions.user_id
 WHERE token_hash = ? AND expires_at > ?2
 `
@@ -267,6 +416,7 @@ func (q *Queries) GetSession(ctx context.Context, arg GetSessionParams) (GetSess
 		&i.Session.IDToken,
 		&i.Session.CheckedUntil,
 		&i.Session.ExpiresAt,
+		&i.Session.Admin,
 		&i.User.ID,
 		&i.User.DisplayName,
 		&i.User.SearchName,
@@ -388,6 +538,21 @@ func (q *Queries) InsertGhost(ctx context.Context, arg InsertGhostParams) error 
 	return err
 }
 
+const insertMail = `-- name: InsertMail :exec
+INSERT INTO mails (recipient, subject, body) VALUES (?, ?, ?)
+`
+
+type InsertMailParams struct {
+	Recipient string
+	Subject   string
+	Body      string
+}
+
+func (q *Queries) InsertMail(ctx context.Context, arg InsertMailParams) error {
+	_, err := q.db.ExecContext(ctx, insertMail, arg.Recipient, arg.Subject, arg.Body)
+	return err
+}
+
 const insertMessage = `-- name: InsertMessage :exec
 INSERT INTO messages (id, poll_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)
 `
@@ -482,9 +647,46 @@ func (q *Queries) InsertPoll(ctx context.Context, arg InsertPollParams) error {
 	return err
 }
 
+const insertReport = `-- name: InsertReport :one
+INSERT INTO reports (category, reason, location, poll_id, message_id, content, author_id, name, email, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING number
+`
+
+type InsertReportParams struct {
+	Category  string
+	Reason    string
+	Location  string
+	PollID    string
+	MessageID string
+	Content   string
+	AuthorID  sql.NullString
+	Name      string
+	Email     string
+	CreatedAt int64
+}
+
+func (q *Queries) InsertReport(ctx context.Context, arg InsertReportParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, insertReport,
+		arg.Category,
+		arg.Reason,
+		arg.Location,
+		arg.PollID,
+		arg.MessageID,
+		arg.Content,
+		arg.AuthorID,
+		arg.Name,
+		arg.Email,
+		arg.CreatedAt,
+	)
+	var number int64
+	err := row.Scan(&number)
+	return number, err
+}
+
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (token_hash, user_id, refresh_token, id_token, checked_until, expires_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO sessions (token_hash, user_id, refresh_token, id_token, checked_until, expires_at, admin)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertSessionParams struct {
@@ -494,6 +696,7 @@ type InsertSessionParams struct {
 	IDToken      []byte
 	CheckedUntil int64
 	ExpiresAt    int64
+	Admin        int64
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -504,6 +707,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.IDToken,
 		arg.CheckedUntil,
 		arg.ExpiresAt,
+		arg.Admin,
 	)
 	return err
 }
@@ -792,6 +996,40 @@ func (q *Queries) ListDueAnnouncements(ctx context.Context, arg ListDueAnnouncem
 			&i.Attempts,
 			&i.NextTryAt,
 			&i.OwnerID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueMails = `-- name: ListDueMails :many
+SELECT id, recipient, subject, body, attempts, next_try_at FROM mails WHERE next_try_at <= ? ORDER BY id LIMIT 20
+`
+
+func (q *Queries) ListDueMails(ctx context.Context, nextTryAt int64) ([]Mail, error) {
+	rows, err := q.db.QueryContext(ctx, listDueMails, nextTryAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Mail{}
+	for rows.Next() {
+		var i Mail
+		if err := rows.Scan(
+			&i.ID,
+			&i.Recipient,
+			&i.Subject,
+			&i.Body,
+			&i.Attempts,
+			&i.NextTryAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1184,6 +1422,102 @@ func (q *Queries) ListPublicPolls(ctx context.Context, arg ListPublicPollsParams
 	return items, nil
 }
 
+const listRemovals = `-- name: ListRemovals :many
+SELECT number, category, reason, location, poll_id, message_id, content, author_id, name, email, created_at, decision, statement, decided_at, removed, dismissed_at FROM reports WHERE author_id = ? AND removed = 1 AND dismissed_at IS NULL ORDER BY number DESC
+`
+
+func (q *Queries) ListRemovals(ctx context.Context, authorID sql.NullString) ([]Report, error) {
+	rows, err := q.db.QueryContext(ctx, listRemovals, authorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Report{}
+	for rows.Next() {
+		var i Report
+		if err := rows.Scan(
+			&i.Number,
+			&i.Category,
+			&i.Reason,
+			&i.Location,
+			&i.PollID,
+			&i.MessageID,
+			&i.Content,
+			&i.AuthorID,
+			&i.Name,
+			&i.Email,
+			&i.CreatedAt,
+			&i.Decision,
+			&i.Statement,
+			&i.DecidedAt,
+			&i.Removed,
+			&i.DismissedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReports = `-- name: ListReports :many
+SELECT reports.number, reports.category, reports.reason, reports.location, reports.poll_id, reports.message_id, reports.content, reports.author_id, reports.name, reports.email, reports.created_at, reports.decision, reports.statement, reports.decided_at, reports.removed, reports.dismissed_at, users.display_name AS author_name
+FROM reports LEFT JOIN users ON users.id = reports.author_id
+ORDER BY reports.decided_at IS NOT NULL, reports.number DESC LIMIT 250
+`
+
+type ListReportsRow struct {
+	Report     Report
+	AuthorName sql.NullString
+}
+
+func (q *Queries) ListReports(ctx context.Context) ([]ListReportsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReports)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListReportsRow{}
+	for rows.Next() {
+		var i ListReportsRow
+		if err := rows.Scan(
+			&i.Report.Number,
+			&i.Report.Category,
+			&i.Report.Reason,
+			&i.Report.Location,
+			&i.Report.PollID,
+			&i.Report.MessageID,
+			&i.Report.Content,
+			&i.Report.AuthorID,
+			&i.Report.Name,
+			&i.Report.Email,
+			&i.Report.CreatedAt,
+			&i.Report.Decision,
+			&i.Report.Statement,
+			&i.Report.DecidedAt,
+			&i.Report.Removed,
+			&i.Report.DismissedAt,
+			&i.AuthorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTemplates = `-- name: ListTemplates :many
 SELECT id, owner_id, name, config, created_at FROM templates WHERE owner_id = ? ORDER BY id DESC
 `
@@ -1360,6 +1694,20 @@ func (q *Queries) MarkVoted(ctx context.Context, arg MarkVotedParams) error {
 	return err
 }
 
+const postponeMail = `-- name: PostponeMail :exec
+UPDATE mails SET attempts = attempts + 1, next_try_at = ? WHERE id = ?
+`
+
+type PostponeMailParams struct {
+	NextTryAt int64
+	ID        int64
+}
+
+func (q *Queries) PostponeMail(ctx context.Context, arg PostponeMailParams) error {
+	_, err := q.db.ExecContext(ctx, postponeMail, arg.NextTryAt, arg.ID)
+	return err
+}
+
 const postponeSessionCheck = `-- name: PostponeSessionCheck :exec
 UPDATE sessions SET checked_until = ? WHERE token_hash = ?
 `
@@ -1391,13 +1739,14 @@ func (q *Queries) ReassignParticipant(ctx context.Context, arg ReassignParticipa
 }
 
 const renewSession = `-- name: RenewSession :exec
-UPDATE sessions SET refresh_token = ?, id_token = ?, checked_until = ? WHERE token_hash = ?
+UPDATE sessions SET refresh_token = ?, id_token = ?, checked_until = ?, admin = ? WHERE token_hash = ?
 `
 
 type RenewSessionParams struct {
 	RefreshToken []byte
 	IDToken      []byte
 	CheckedUntil int64
+	Admin        int64
 	TokenHash    []byte
 }
 
@@ -1406,6 +1755,7 @@ func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) erro
 		arg.RefreshToken,
 		arg.IDToken,
 		arg.CheckedUntil,
+		arg.Admin,
 		arg.TokenHash,
 	)
 	return err

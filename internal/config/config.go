@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -22,6 +23,7 @@ type Config struct {
 	SecretKey    []byte // 32 bajty: szyfruje tokeny w bazie i ciasteczko logowania
 
 	Discord Discord
+	Mail    Mail
 
 	BackupDir  string // pusty = bez kopii zapasowych
 	BackupDays int
@@ -33,6 +35,14 @@ type Discord struct {
 	ClientID     string
 	ClientSecret string
 	BotToken     string
+}
+
+// Mail to serwer SMTP. Bez niego (tylko lokalnie) e-maile trafiają do logu.
+type Mail struct {
+	Host, Port, Username, Password string
+
+	From    string // nadawca, np. "VeniceVote <no-reply@sekankodev.pl>"
+	Contact string // punkt kontaktowy z regulaminu; tu przychodzą zgłoszenia i odpowiedzi
 }
 
 func (d Discord) Enabled() bool { return d.BotToken != "" }
@@ -63,6 +73,20 @@ func FromEnv() (Config, error) {
 			ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
 			BotToken:     os.Getenv("DISCORD_BOT_TOKEN"),
 		},
+	}
+	c.Mail = Mail{
+		Host: os.Getenv("SMTP_HOST"), Port: or(os.Getenv("SMTP_PORT"), "587"),
+		Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD"),
+		From:    or(os.Getenv("MAIL_FROM"), "VeniceVote <no-reply@sekankodev.pl>"),
+		Contact: or(os.Getenv("CONTACT_EMAIL"), "kontakt@sekankodev.pl"),
+	}
+	if c.Secure() {
+		required("SMTP_HOST") // regulamin obiecuje potwierdzenia i decyzje e-mailem
+	}
+	for _, address := range []string{c.Mail.From, c.Mail.Contact} {
+		if _, err := mail.ParseAddress(address); err != nil {
+			errs = append(errs, fmt.Errorf("nieprawidłowy adres e-mail %q: %w", address, err))
+		}
 	}
 	if d := c.Discord; (d.ClientID == "") != (d.BotToken == "") || (d.ClientSecret == "") != (d.BotToken == "") {
 		errs = append(errs, errors.New("ustaw wszystkie trzy albo żadną: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_BOT_TOKEN"))

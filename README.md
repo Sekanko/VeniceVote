@@ -39,6 +39,8 @@ ma klienta `venicevote`, więc wystarczy `AUTH_ISSUER=http://localhost:8080 make
 | `internal/room`     | pokoje: obecność, gotowość, czat, wspólny start koła                       |
 | `internal/discord`  | klient API Discorda i treść wiadomości                                     |
 | `internal/announce` | podłączone serwery Discorda i wysyłanie wyników                            |
+| `internal/moderation` | zgłoszenia treści, decyzje administratora i uzasadnienia                 |
+| `internal/mail`     | kolejka e-maili i wysyłka przez SMTP                                       |
 | `internal/store`    | baza, migracje, kopie zapasowe                                             |
 
 Zasady, które łatwo zepsuć:
@@ -70,6 +72,21 @@ mkdir -m 700 backups && sudo chown 65532:65532 backups
 ```bash
 docker compose -f compose.prod.yaml up -d --build
 ```
+
+## Zgłoszenia treści
+
+Regulamin obiecuje usuwanie nielegalnych treści po zgłoszeniu, więc ta część musi działać:
+
+- **Administrator** to konto z rolą `ROLE_ADMIN` w SekankoAuth. Po nadaniu roli zaloguj się ponownie;
+  w menu profilu pojawi się **Zgłoszenia treści**. Lokalnie jest nim Marco Foscari.
+- **Poczta:** `SMTP_*` w `.env`, te same wartości co w SekankoAuth. Bez `SMTP_HOST` program na serwerze
+  nie wystartuje, a lokalnie e-maile trafiają do logu.
+- **`CONTACT_EMAIL`** to punkt kontaktowy. Przychodzą tam powiadomienia o zgłoszeniach i odwołania,
+  więc czytaj tę skrzynkę. Adres zmień też we frontendzie, w `src/app/core/contact.ts`.
+
+Rozpatrzone zgłoszenia program kasuje po 12 miesiącach. Gdy zmienisz ten okres, listę zapisywanych
+danych albo zasady, popraw też stronę „Prywatność” lub „Regulamin” i podnieś `sekanko.terms.version`
+w SekankoAuth, żeby użytkownicy zaakceptowali nową wersję.
 
 ## Bot Discorda
 
