@@ -21,9 +21,21 @@ type Config struct {
 	ClientSecret string
 	SecretKey    []byte // 32 bajty: szyfruje tokeny w bazie i ciasteczko logowania
 
+	Discord Discord
+
 	BackupDir  string // pusty = bez kopii zapasowych
 	BackupDays int
 }
+
+// Discord to bot, który wysyła wyniki. Bez tych danych aplikacja działa, tylko nie oferuje wysyłania.
+type Discord struct {
+	URL          string // https://discord.com; lokalnie zastępczy serwer z cmd/devauth
+	ClientID     string
+	ClientSecret string
+	BotToken     string
+}
+
+func (d Discord) Enabled() bool { return d.BotToken != "" }
 
 // Secure mówi, czy ciasteczka mają działać tylko po HTTPS. Lokalnie używamy http.
 func (c Config) Secure() bool { return strings.HasPrefix(c.PublicURL, "https://") }
@@ -45,6 +57,15 @@ func FromEnv() (Config, error) {
 		ClientID:     required("AUTH_CLIENT_ID"),
 		ClientSecret: required("AUTH_CLIENT_SECRET"),
 		BackupDir:    os.Getenv("BACKUP_DIR"),
+		Discord: Discord{
+			URL:          strings.TrimRight(or(os.Getenv("DISCORD_URL"), "https://discord.com"), "/"),
+			ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
+			ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+			BotToken:     os.Getenv("DISCORD_BOT_TOKEN"),
+		},
+	}
+	if d := c.Discord; (d.ClientID == "") != (d.BotToken == "") || (d.ClientSecret == "") != (d.BotToken == "") {
+		errs = append(errs, errors.New("ustaw wszystkie trzy albo żadną: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_BOT_TOKEN"))
 	}
 	if u, err := url.Parse(c.PublicURL); err != nil || u.Host == "" || u.Path != "" {
 		errs = append(errs, errors.New("PUBLIC_URL musi mieć postać https://host, bez ścieżki"))

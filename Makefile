@@ -14,11 +14,11 @@ vet:
 	gofmt -l . | (! grep .)
 	go vet ./...
 
-auth: ## zastępczy serwer logowania na :8090 (bez SekankoAuth i Javy)
+auth: ## zastępczy serwer logowania i Discord na :8090
 	go run ./cmd/devauth
 
-run: ## backend na :8082 z ustawieniami dla devauth
-	set -a; . ./.env.dev; set +a; go run ./cmd/server
+run: ## backend na :8082 z ustawieniami dla devauth; własne wartości wpisz w .env.local
+	set -a; . ./.env.dev; [ ! -f .env.local ] || . ./.env.local; set +a; go run ./cmd/server
 
 load: ## 200 połączeń w 20 pokojach; wymaga uruchomionych: make auth, make run i frontendu
 	go run ./cmd/loadtest

@@ -18,6 +18,9 @@ Pierwsze polecenie to zastępczy serwer logowania z czterema gotowymi osobami (p
 backend (port 8082). Potem uruchom frontend. Prawdziwe SekankoAuth też zadziała: jego profil lokalny
 ma klienta `venicevote`, więc wystarczy `AUTH_ISSUER=http://localhost:8080 make run`.
 
+`make auth` udaje też Discorda. Wiadomości wysłane przez bota zobaczysz pod
+`http://localhost:8090/discord/`.
+
 | Polecenie       | Co robi                                                                    |
 | --------------- | -------------------------------------------------------------------------- |
 | `make test`     | testy z wykrywaniem wyścigów                                               |
@@ -34,6 +37,8 @@ ma klienta `venicevote`, więc wystarczy `AUTH_ISSUER=http://localhost:8080 make
 | `internal/polls`    | ankiety, głosy, szablony                                                   |
 | `internal/wheel`    | udziały w kole i losowanie                                                 |
 | `internal/room`     | pokoje: obecność, gotowość, czat, wspólny start koła                       |
+| `internal/discord`  | klient API Discorda i treść wiadomości                                     |
+| `internal/announce` | podłączone serwery Discorda i wysyłanie wyników                            |
 | `internal/store`    | baza, migracje, kopie zapasowe                                             |
 
 Zasady, które łatwo zepsuć:
@@ -65,6 +70,22 @@ mkdir -m 700 backups && sudo chown 65532:65532 backups
 ```bash
 docker compose -f compose.prod.yaml up -d --build
 ```
+
+## Bot Discorda
+
+Bez bota aplikacja działa normalnie, tylko nie oferuje wysyłania wyników.
+
+1. Na https://discord.com/developers/applications utwórz aplikację. Jej nazwa i ikona to nazwa i
+   ikona bota.
+2. W zakładce **OAuth2** skopiuj Client ID i Client Secret, a w **Redirects** dodaj
+   `https://venicevote.sekankodev.pl/api/discord/callback` (lokalnie
+   `http://localhost:4200/api/discord/callback`).
+3. W zakładce **Bot** utwórz token. **Public Bot** zostaw włączone, inaczej tylko Ty dodasz go do
+   serwera. Uprawnień „Privileged Gateway Intents” bot nie potrzebuje.
+4. Wpisz wartości do `.env`: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_BOT_TOKEN`.
+   Lokalnie wpisz je do `.env.local`, razem z `DISCORD_URL=https://discord.com`.
+
+Token bota i Client Secret to sekrety: kto je zna, może pisać na wszystkich podłączonych serwerach.
 
 ## Kopie zapasowe
 

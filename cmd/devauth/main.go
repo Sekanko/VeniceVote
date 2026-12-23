@@ -1,4 +1,5 @@
-// Command devauth to zastępczy serwer logowania do pracy lokalnej, gdy nie chcesz uruchamiać SekankoAuth.
+// Command devauth to zastępczy serwer logowania i zastępczy Discord (pod /discord/) do pracy lokalnej,
+// gdy nie chcesz uruchamiać SekankoAuth ani zakładać bota.
 // Nie wdrażaj go: wpuszcza każdego bez hasła. Dlatego domyślnie słucha tylko na 127.0.0.1.
 package main
 
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/Sekanko/VeniceVote/internal/discordtest"
 	"github.com/Sekanko/VeniceVote/internal/oidctest"
 )
 
@@ -25,8 +27,11 @@ func main() {
 	for n := range *extra {
 		users = append(users, oidctest.User{ID: playerID(1000 + n), Name: fmt.Sprintf("Gracz %03d", n+1)})
 	}
-	log.Println("zastępcze logowanie: http://localhost:8090")
-	log.Fatal(http.ListenAndServe(*addr, oidctest.New("http://localhost:8090", "venicevote", "venicevote-secret", users...)))
+	mux := http.NewServeMux()
+	mux.Handle("/", oidctest.New("http://localhost:8090", "venicevote", "venicevote-secret", users...))
+	mux.Handle("/discord/", http.StripPrefix("/discord", discordtest.New("venicevote", "discord-secret", "discord-bot")))
+	log.Println("zastępcze logowanie: http://localhost:8090, zastępczy Discord: http://localhost:8090/discord/")
+	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
 func playerID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
