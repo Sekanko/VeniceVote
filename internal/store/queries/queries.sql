@@ -1,0 +1,166 @@
+-- name: UpsertUser :exec
+INSERT INTO users (id, display_name, search_name, avatar_url)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name,
+                               search_name  = excluded.search_name,
+                               avatar_url   = excluded.avatar_url;
+
+-- name: InsertGhost :exec
+INSERT INTO users (id, display_name, search_name, ghost) VALUES (?, ?, '', 1);
+
+-- name: GetUser :one
+SELECT * FROM users WHERE id = ?;
+
+-- name: SearchUsers :many
+SELECT * FROM users
+WHERE ghost = 0 AND instr(search_name, sqlc.arg(term)) > 0
+ORDER BY instr(search_name, sqlc.arg(term)), search_name
+LIMIT 10;
+
+-- name: ListUsers :many
+SELECT * FROM users WHERE ghost = 0 AND id IN (sqlc.slice(ids));
+
+-- name: DeleteUser :exec
+DELETE FROM users WHERE id = ?;
+
+-- name: InsertSession :exec
+INSERT INTO sessions (token_hash, user_id, refresh_token, id_token, checked_until, expires_at)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: GetSession :one
+SELECT sqlc.embed(sessions), sqlc.embed(users)
+FROM sessions JOIN users ON users.id = sessions.user_id
+WHERE token_hash = ? AND expires_at > sqlc.arg(now);
+
+-- name: RenewSession :exec
+UPDATE sessions SET refresh_token = ?, id_token = ?, checked_until = ? WHERE token_hash = ?;
+
+-- name: PostponeSessionCheck :exec
+UPDATE sessions SET checked_until = ? WHERE token_hash = ?;
+
+-- name: DeleteSession :exec
+DELETE FROM sessions WHERE token_hash = ?;
+
+-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at <= ?;
+
+-- name: InsertPoll :exec
+INSERT INTO polls (id, owner_id, title, vote_rule, status, created_at) VALUES (?, ?, ?, ?, 'voting', ?);
+
+-- name: UpdatePoll :exec
+UPDATE polls SET title = ?, vote_rule = ? WHERE id = ?;
+
+-- name: SetPollStatus :exec
+UPDATE polls SET status = ? WHERE id = ?;
+
+-- name: GetPoll :one
+SELECT sqlc.embed(polls), sqlc.embed(users)
+FROM polls JOIN users ON users.id = polls.owner_id
+WHERE polls.id = ?;
+
+-- name: InsertOption :exec
+INSERT INTO poll_options (id, poll_id, position, label, kind, percent) VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: DeleteOptions :exec
+DELETE FROM poll_options WHERE poll_id = ?;
+
+-- name: ListOptions :many
+SELECT * FROM poll_options WHERE poll_id = ? ORDER BY position;
+
+-- name: InsertParticipant :exec
+INSERT INTO poll_participants (poll_id, user_id, position, vote_rule) VALUES (?, ?, ?, ?);
+
+-- name: DeleteParticipants :exec
+DELETE FROM poll_participants WHERE poll_id = ?;
+
+-- name: ListParticipants :many
+SELECT sqlc.embed(poll_participants), sqlc.embed(users)
+FROM poll_participants JOIN users ON users.id = poll_participants.user_id
+WHERE poll_id = ? ORDER BY position;
+
+-- name: MarkVoted :exec
+UPDATE poll_participants SET voted_at = ? WHERE poll_id = ? AND user_id = ?;
+
+-- name: InsertChoice :exec
+INSERT INTO vote_choices (poll_id, user_id, option_id) VALUES (?, ?, ?);
+
+-- name: ListChoices :many
+SELECT * FROM vote_choices WHERE poll_id = ?;
+
+-- name: ListOwnedPolls :many
+SELECT sqlc.embed(polls), sqlc.embed(users),
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL AND p.user_id = polls.owner_id) AS has_voted,
+       spins.winner_label, spins.start_at, spins.duration_ms
+FROM polls
+JOIN users ON users.id = polls.owner_id
+LEFT JOIN spins ON spins.poll_id = polls.id
+WHERE polls.owner_id = sqlc.arg(user_id) AND polls.id < sqlc.arg(before)
+ORDER BY polls.id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListAssignedPolls :many
+SELECT sqlc.embed(polls), sqlc.embed(users),
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
+       CAST(me.voted_at IS NOT NULL AS INTEGER) AS has_voted,
+       spins.winner_label, spins.start_at, spins.duration_ms
+FROM poll_participants me
+JOIN polls ON polls.id = me.poll_id
+JOIN users ON users.id = polls.owner_id
+LEFT JOIN spins ON spins.poll_id = polls.id
+WHERE me.user_id = sqlc.arg(user_id) AND polls.id < sqlc.arg(before)
+ORDER BY polls.id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListParticipations :many
+SELECT polls.id, polls.status
+FROM poll_participants p JOIN polls ON polls.id = p.poll_id
+WHERE p.user_id = ?;
+
+-- name: ReassignParticipant :exec
+UPDATE poll_participants SET user_id = sqlc.arg(new_id)
+WHERE poll_id = sqlc.arg(poll_id) AND user_id = sqlc.arg(old_id);
+
+-- name: ListOwnedPollIds :many
+SELECT id FROM polls WHERE owner_id = ?;
+
+-- name: InsertSpin :exec
+INSERT INTO spins (poll_id, slices, winner_option_id, winner_label, target_angle, start_at, duration_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetSpin :one
+SELECT * FROM spins WHERE poll_id = ?;
+
+-- name: InsertMessage :exec
+INSERT INTO messages (id, poll_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?);
+
+-- name: ListMessages :many
+SELECT sqlc.embed(messages), sqlc.embed(users)
+FROM messages JOIN users ON users.id = messages.user_id
+WHERE poll_id = ? ORDER BY messages.id DESC LIMIT 500;
+
+-- name: InsertTemplate :exec
+INSERT INTO templates (id, owner_id, name, config, created_at) VALUES (?, ?, ?, ?, ?);
+
+-- name: UpdateTemplate :execrows
+UPDATE templates SET name = ?, config = ? WHERE id = ? AND owner_id = ?;
+
+-- name: DeleteTemplate :execrows
+DELETE FROM templates WHERE id = ? AND owner_id = ?;
+
+-- name: GetTemplate :one
+SELECT * FROM templates WHERE id = ? AND owner_id = ?;
+
+-- name: ListTemplates :many
+SELECT * FROM templates WHERE owner_id = ? ORDER BY id DESC;
+
+-- name: CountTemplates :one
+SELECT count(*) FROM templates WHERE owner_id = ?;
+
+-- name: MarkEventProcessed :execrows
+INSERT INTO processed_events (jti, processed_at) VALUES (?, ?) ON CONFLICT DO NOTHING;
+
+-- name: DeleteOldEvents :exec
+DELETE FROM processed_events WHERE processed_at < ?;
