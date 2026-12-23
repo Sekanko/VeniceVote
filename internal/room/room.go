@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -52,6 +53,8 @@ type Hub struct {
 	// sockets liczy otwarte połączenia: łącznie i na osobę.
 	sockets map[string]int
 	total   int
+
+	pending atomic.Int64 // bajty czekające na wysłanie do wszystkich kart
 }
 
 func New(ctx context.Context, st *store.Store, service *polls.Service) *Hub {

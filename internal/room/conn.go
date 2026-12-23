@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,6 +27,11 @@ const (
 	pingEvery    = 25 * time.Second
 	maxMessage   = 4 << 10
 	outbox       = 64
+
+	// maxPending: tyle bajtów może czekać na jedną kartę. Stan pokoju z pełnym czatem ma do ok. 0,7 MB.
+	maxPending = 1 << 20
+	// maxAllPending: gdy tyle czeka na wszystkich, rozłączamy tych, którzy mają zaległości. Kontener ma 96 MB.
+	maxAllPending = 16 << 20
 )
 
 // conn to jedna karta przeglądarki.
@@ -35,6 +41,9 @@ type conn struct {
 	out    chan []byte
 	cancel context.CancelFunc
 	reason chan websocket.CloseError
+
+	pending atomic.Int64  // bajty czekające na tę kartę
+	all     *atomic.Int64 // bajty czekające na wszystkie karty
 }
 
 // Handler obsługuje GET /api/polls/{id}/room. Wymaga sesji w kontekście (auth.Require).
@@ -79,7 +88,7 @@ func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerF
 
 		c := &conn{
 			ws: ws, user: polls.User(session.User), out: make(chan []byte, outbox), cancel: cancel,
-			reason: make(chan websocket.CloseError, 1),
+			reason: make(chan websocket.CloseError, 1), all: &h.pending,
 		}
 		room := h.enter(pollID, true)
 		err = room.join(c)
@@ -88,13 +97,22 @@ func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerF
 			ws.Close(closeNoAccess, apperr.From(err).Message)
 			return
 		}
+		written := make(chan struct{})
 		defer func() {
 			room.mu.Lock()
 			room.part(c)
 			room.leave()
+			// Pamięć zwalnia się dopiero, gdy piszący skończy. Do tego czasu karta liczy się do limitów.
+			cancel()
+			ws.CloseNow()
+			<-written
+			c.sent(c.pending.Load())
 		}()
 
-		go c.write(ctx)
+		go func() {
+			defer close(written)
+			c.write(ctx)
+		}()
 		go c.recheck(ctx, h.RecheckEvery, func() error { return authService.Recheck(ctx, session) })
 		c.read(ctx, room)
 	}
@@ -169,6 +187,7 @@ func (c *conn) write(ctx context.Context) {
 			return
 		case raw := <-c.out:
 			err = c.timed(ctx, func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, raw) })
+			c.sent(int64(len(raw)))
 		case <-ping.C:
 			err = c.timed(ctx, c.ws.Ping)
 		}
@@ -204,11 +223,25 @@ func encode(message any) ([]byte, error) {
 
 // enqueue nigdy nie czeka: kto nie nadąża, zostaje rozłączony i połączy się od nowa ze świeżym stanem.
 func (c *conn) enqueue(raw []byte) {
+	size := int64(len(raw))
+	mine, all := c.pending.Add(size), c.all.Add(size)
+	// Pierwsza czekająca wiadomość przechodzi zawsze, więc cudze zaległości nie rozłączą sprawnej karty.
+	if behind := mine > size; behind && (mine > maxPending || all > maxAllPending) {
+		c.sent(size)
+		c.cancel()
+		return
+	}
 	select {
 	case c.out <- raw:
 	default:
+		c.sent(size)
 		c.cancel()
 	}
+}
+
+func (c *conn) sent(size int64) {
+	c.pending.Add(-size)
+	c.all.Add(-size)
 }
 
 // kick zamyka połączenie z kodem, po którym klient nie próbuje wracać.
