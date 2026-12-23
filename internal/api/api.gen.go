@@ -479,8 +479,11 @@ type TemplateInput struct {
 // User defines model for User.
 type User struct {
 	AvatarUrl *string `json:"avatarUrl,omitempty"`
-	Id        string  `json:"id"`
-	Name      string  `json:"name"`
+
+	// Deleted Konto usunięte; tej osoby nie da się już przypisać
+	Deleted *bool  `json:"deleted,omitempty"`
+	Id      string `json:"id"`
+	Name    string `json:"name"`
 }
 
 // VoteInput defines model for VoteInput.

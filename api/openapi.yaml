@@ -321,6 +321,9 @@ components:
         id: { type: string }
         name: { type: string }
         avatarUrl: { type: string }
+        deleted:
+          type: boolean
+          description: Konto usunięte; tej osoby nie da się już przypisać
     VoteRule:
       type: object
       description: |

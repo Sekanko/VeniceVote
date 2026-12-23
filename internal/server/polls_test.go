@@ -323,7 +323,7 @@ func TestAccountDeletionLeavesAnonymousHistory(t *testing.T) {
 	}
 
 	ghost := anna.poll(finished.Id).Participants[1]
-	if ghost.User.Name != "Dawny gracz" || ghost.User.Id == "bartek" || (*ghost.OptionIds)[0] != finished.Options[1].Id {
+	if ghost.User.Deleted == nil || ghost.User.Name != "Dawny gracz" || ghost.User.Id == "bartek" || (*ghost.OptionIds)[0] != finished.Options[1].Id {
 		t.Fatalf("historia: %+v", ghost)
 	}
 	if n := len(anna.poll(open.Id).Participants); n != 1 {

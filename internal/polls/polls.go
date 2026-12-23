@@ -55,6 +55,10 @@ func User(u db.User) api.User {
 	if u.AvatarUrl != "" {
 		user.AvatarUrl = &u.AvatarUrl
 	}
+	if u.Ghost != 0 {
+		deleted := true
+		user.Deleted = &deleted
+	}
 	return user
 }
 
