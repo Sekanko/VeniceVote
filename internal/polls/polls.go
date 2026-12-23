@@ -38,6 +38,8 @@ type Room interface {
 	// Expect zapowiada osobę, która właśnie głosuje i zaraz wejdzie do pokoju.
 	Expect(pollID string, user api.User)
 	Changed(pollID string)
+	// Notify mówi tym osobom, że zmieniły się ich listy ankiet, np. przyszło zaproszenie.
+	Notify(userIDs ...string)
 }
 
 // Discord sprawdza, czy ta osoba może wysyłać na wskazany kanał, i podaje jego nazwę.
@@ -330,7 +332,18 @@ func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (
 		poll, err = load(ctx, q, id)
 		return err
 	})
+	if err == nil {
+		s.Room.Notify(playerIDs(poll)...)
+	}
 	return poll, err
+}
+
+func playerIDs(poll api.Poll) []string {
+	ids := make([]string, len(poll.Participants))
+	for i, p := range poll.Participants {
+		ids[i] = p.User.Id
+	}
+	return ids
 }
 
 func insertContent(ctx context.Context, q *db.Queries, id string, in api.PollInput) error {
@@ -403,12 +416,18 @@ func (s *Service) change(ctx context.Context, userID, id string, fn func(q *db.Q
 }
 
 func (s *Service) changeOwned(ctx context.Context, userID, id string, fn func(q *db.Queries, poll api.Poll) error) (api.Poll, error) {
-	return s.change(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+	var before []string
+	poll, err := s.change(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
 		if poll.Owner.Id != userID {
 			return ErrNotOwner
 		}
+		before = playerIDs(poll)
 		return fn(q, poll)
 	})
+	if err == nil {
+		s.Room.Notify(append(before, playerIDs(poll)...)...) // także tych, których właściciel usunął
+	}
+	return poll, err
 }
 
 func anyVotes(poll api.Poll) bool {
@@ -476,7 +495,7 @@ func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs 
 	if MustVoteFirst(poll, user.Id) {
 		s.Room.Expect(id, user)
 	}
-	return s.change(ctx, user.Id, id, func(q *db.Queries, poll api.Poll) error {
+	poll, err = s.change(ctx, user.Id, id, func(q *db.Queries, poll api.Poll) error {
 		me := participant(poll, user.Id)
 		switch {
 		case me == nil:
@@ -514,6 +533,10 @@ func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs 
 			VotedAt: sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}, PollID: id, UserID: user.Id,
 		})
 	})
+	if err == nil {
+		s.Room.Notify(user.Id) // zaproszenie znika też z pozostałych kart tej osoby
+	}
+	return poll, err
 }
 
 // Join dopisuje do głosujących osobę, która sama dołącza do publicznej ankiety.
@@ -570,6 +593,7 @@ func (s *Service) Decline(ctx context.Context, userID, id string) error {
 	})
 	if err == nil {
 		s.Room.Changed(id)
+		s.Room.Notify(userID)
 	}
 	return err
 }

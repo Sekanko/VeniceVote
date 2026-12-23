@@ -53,6 +53,9 @@ type Hub struct {
 	// sockets liczy otwarte połączenia: łącznie i na osobę.
 	sockets map[string]int
 	total   int
+	// listeners to karty czekające na zmiany w listach ankiet, według osób.
+	listeners map[string]map[listener]struct{}
+	listening int
 
 	pending atomic.Int64 // bajty czekające na wysłanie do wszystkich kart
 }
@@ -60,7 +63,7 @@ type Hub struct {
 func New(ctx context.Context, st *store.Store, service *polls.Service) *Hub {
 	return &Hub{
 		ctx: ctx, st: st, polls: service, chat: limit.New(1, 5), ready: limit.New(2, 10),
-		rooms: map[string]*room{}, sockets: map[string]int{},
+		rooms: map[string]*room{}, sockets: map[string]int{}, listeners: map[string]map[listener]struct{}{},
 		ReturnGrace: 5 * time.Second, ArrivalGrace: 10 * time.Second, RecheckEvery: time.Minute,
 	}
 }

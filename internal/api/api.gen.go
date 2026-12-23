@@ -61,6 +61,21 @@ func (e ClientReadyType) Valid() bool {
 	}
 }
 
+// Defines values for LiveNoticeType.
+const (
+	Polls LiveNoticeType = "polls"
+)
+
+// Valid indicates whether the value is a known member of the LiveNoticeType enum.
+func (e LiveNoticeType) Valid() bool {
+	switch e {
+	case Polls:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OptionKind.
 const (
 	Basic   OptionKind = "basic"
@@ -380,6 +395,14 @@ type Error struct {
 type Health struct {
 	Status string `json:"status"`
 }
+
+// LiveNotice defines model for LiveNotice.
+type LiveNotice struct {
+	Type LiveNoticeType `json:"type"`
+}
+
+// LiveNoticeType defines model for LiveNotice.Type.
+type LiveNoticeType string
 
 // LogoutResult defines model for LogoutResult.
 type LogoutResult struct {

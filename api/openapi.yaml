@@ -353,6 +353,18 @@ paths:
         "101": { description: WebSocket }
         "403": { description: Obcy Origin albo głos jeszcze nieoddany }
         "404": { description: Brak takiej ankiety }
+  /api/live:
+    get:
+      operationId: listenLive
+      tags: [room]
+      description: |
+        WebSocket, w którym mówi tylko serwer. `LiveNotice` oznacza, że listy ankiet tej osoby mogły się zmienić,
+        np. przyszło zaproszenie, i warto pobrać je ponownie. Pierwszy sygnał przychodzi zaraz po połączeniu.
+        Kod zamknięcia 4401: sesja wygasła.
+      responses:
+        "101": { description: WebSocket }
+        "403": { description: Obcy Origin }
+        "429": { description: Zbyt wiele otwartych kart }
   /api/polls/{id}/discord:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -961,6 +973,11 @@ components:
       properties:
         type: { type: string, enum: [chat] }
         message: { $ref: "#/components/schemas/ChatMessage" }
+    LiveNotice:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [polls] }
     ServerPong:
       type: object
       required: [type, clientTime, serverTime]

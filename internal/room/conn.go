@@ -49,12 +49,17 @@ type conn struct {
 	all     *atomic.Int64 // bajty czekające na wszystkie karty
 }
 
+func originsOf(publicURL string) []string {
+	u, err := url.Parse(publicURL)
+	if err != nil {
+		return nil
+	}
+	return []string{u.Host}
+}
+
 // Handler obsługuje GET /api/polls/{id}/room. Wymaga sesji w kontekście (auth.Require).
 func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerFunc {
-	var origins []string
-	if u, err := url.Parse(publicURL); err == nil {
-		origins = []string{u.Host}
-	}
+	origins := originsOf(publicURL)
 	return func(w http.ResponseWriter, r *http.Request) {
 		session := auth.FromContext(r.Context())
 		pollID := r.PathValue("id")
@@ -189,10 +194,10 @@ func (c *conn) write(ctx context.Context) {
 			c.ws.Close(reason.Code, reason.Reason)
 			return
 		case raw := <-c.out:
-			err = c.timed(ctx, func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, raw) })
+			err = timed(ctx, func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, raw) })
 			c.sent(int64(len(raw)))
 		case <-ping.C:
-			err = c.timed(ctx, c.ws.Ping)
+			err = timed(ctx, c.ws.Ping)
 		}
 		if err != nil {
 			return
@@ -200,7 +205,7 @@ func (c *conn) write(ctx context.Context) {
 	}
 }
 
-func (c *conn) timed(ctx context.Context, fn func(context.Context) error) error {
+func timed(ctx context.Context, fn func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	return fn(ctx)

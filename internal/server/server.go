@@ -70,6 +70,8 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	// Pokój trwa godzinami, więc nie zajmuje miejsca zwykłym żądaniom. Połączenia liczy hub.
 	mux.Handle("GET /api/polls/{id}/room", signedIn(pace(hub.Handler(authService, cfg.PublicURL))))
 
+	mux.Handle("GET /api/live", signedIn(pace(hub.Live(authService, cfg.PublicURL))))
+
 	// Zgłosić treść może każdy, także bez konta.
 	mux.Handle("POST /api/reports", limitReports(http.MaxBytesHandler(private, 32<<10)))
 
