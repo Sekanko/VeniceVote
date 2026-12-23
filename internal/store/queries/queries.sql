@@ -224,3 +224,54 @@ INSERT INTO processed_events (jti, processed_at) VALUES (?, ?) ON CONFLICT DO NO
 
 -- name: DeleteOldEvents :exec
 DELETE FROM processed_events WHERE processed_at < ?;
+
+-- name: UpsertDiscordGuild :exec
+INSERT INTO discord_guilds (user_id, guild_id, name) VALUES (?, ?, ?)
+ON CONFLICT (user_id, guild_id) DO UPDATE SET name = excluded.name;
+
+-- name: ListDiscordGuilds :many
+SELECT * FROM discord_guilds WHERE user_id = ? ORDER BY name, guild_id;
+
+-- name: GetDiscordGuild :one
+SELECT * FROM discord_guilds WHERE user_id = ? AND guild_id = ?;
+
+-- name: SetDiscordChannel :exec
+UPDATE discord_guilds SET channel_id = ? WHERE user_id = ? AND guild_id = ?;
+
+-- name: DeleteDiscordGuild :execrows
+DELETE FROM discord_guilds WHERE user_id = ? AND guild_id = ?;
+
+-- name: GetAnnouncement :one
+SELECT * FROM poll_announcements WHERE poll_id = ?;
+
+-- name: DeleteAnnouncement :exec
+DELETE FROM poll_announcements WHERE poll_id = ?;
+
+-- name: InsertAnnouncement :exec
+INSERT INTO poll_announcements (poll_id, guild_id, guild_name, channel_id, channel_name, auto, message)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: StopAnnouncing :exec
+UPDATE poll_announcements SET attempts = sqlc.arg(max_attempts) WHERE poll_id = sqlc.arg(poll_id) AND sent_at IS NULL;
+
+-- name: SaveManualAnnouncement :exec
+INSERT INTO poll_announcements (poll_id, guild_id, guild_name, channel_id, channel_name, auto, message, sent_at)
+VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+ON CONFLICT (poll_id) DO UPDATE SET guild_id = excluded.guild_id, guild_name = excluded.guild_name,
+                                    channel_id = excluded.channel_id, channel_name = excluded.channel_name,
+                                    message = excluded.message, sent_at = excluded.sent_at, problem = '';
+
+-- name: ListDueAnnouncements :many
+SELECT a.*, polls.owner_id
+FROM poll_announcements a
+JOIN spins ON spins.poll_id = a.poll_id
+JOIN polls ON polls.id = a.poll_id
+WHERE a.auto = 1 AND a.sent_at IS NULL AND a.attempts < sqlc.arg(max_attempts) AND a.next_try_at <= sqlc.arg(now)
+  AND spins.start_at + spins.duration_ms <= CAST(sqlc.arg(stopped_before) AS INTEGER)
+LIMIT 20;
+
+-- name: MarkAnnounced :exec
+UPDATE poll_announcements SET sent_at = ?, problem = '' WHERE poll_id = ?;
+
+-- name: MarkAnnouncementFailed :exec
+UPDATE poll_announcements SET problem = ?, attempts = ?, next_try_at = ? WHERE poll_id = ? AND sent_at IS NULL;

@@ -17,6 +17,7 @@ const (
 	maxSpecial      = 10
 	maxParticipants = 100
 	maxSpecialShare = 99
+	maxMessage      = 1000
 	maxUserID       = 64 // z zapasem: SekankoAuth nadaje UUID
 )
 
@@ -108,7 +109,32 @@ func normalize(in api.PollInput, template bool) (api.PollInput, error) {
 	if len(out.Participants) == 0 && !template && !in.Public {
 		return out, apperr.Invalid("Przypisz co najmniej jedną osobę.")
 	}
+
+	if in.Discord != nil {
+		target := *in.Discord
+		if !snowflake(target.GuildId) || !snowflake(target.ChannelId) {
+			return out, apperr.Invalid("Wybierz kanał na Discordzie.")
+		}
+		if target.Message, err = CleanMessage(target.Message); err != nil {
+			return out, err
+		}
+		out.Discord = &target
+	}
 	return out, nil
+}
+
+// CleanMessage sprawdza własną treść wiadomości na Discorda. Pusta oznacza gotową.
+func CleanMessage(message string) (string, error) {
+	message = strings.TrimSpace(message)
+	if utf8.RuneCountInString(message) > maxMessage {
+		return "", apperr.Invalid(fmt.Sprintf("Za długa wiadomość na Discorda: najwyżej %d znaków.", maxMessage))
+	}
+	return message, nil
+}
+
+// snowflake: Discord nadaje identyfikatory z samych cyfr.
+func snowflake(id string) bool {
+	return id != "" && len(id) <= 20 && strings.Trim(id, "0123456789") == ""
 }
 
 func normalizeRule(rule api.VoteRule, basic int) (api.VoteRule, error) {

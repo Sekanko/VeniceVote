@@ -40,10 +40,16 @@ type Room interface {
 	Changed(pollID string)
 }
 
+// Discord sprawdza, czy ta osoba może wysyłać na wskazany kanał, i podaje jego nazwę.
+type Discord interface {
+	Resolve(ctx context.Context, userID, guildID, channelID string) (guildName, channelName string, err error)
+}
+
 type Service struct {
-	st   *store.Store
-	now  func() time.Time
-	Room Room
+	st      *store.Store
+	now     func() time.Time
+	Room    Room
+	Discord Discord
 }
 
 func New(st *store.Store) *Service {
@@ -137,6 +143,24 @@ func load(ctx context.Context, q *db.Queries, id string) (api.Poll, error) {
 		poll.Declined = &users
 	}
 
+	target, err := q.GetAnnouncement(ctx, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return poll, err
+	}
+	if err == nil {
+		poll.ResultOnDiscord = true
+		poll.Discord = &api.PollDiscord{
+			GuildId: target.GuildID, GuildName: target.GuildName, ChannelId: target.ChannelID, ChannelName: target.ChannelName,
+			Auto: target.Auto != 0, Message: target.Message,
+		}
+		if target.SentAt.Valid {
+			poll.Discord.SentAt = &target.SentAt.Int64
+		}
+		if target.Problem != "" {
+			poll.Discord.Problem = &target.Problem
+		}
+	}
+
 	spin, err := q.GetSpin(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return poll, nil
@@ -167,7 +191,7 @@ func MustVoteFirst(poll api.Poll, userID string) bool {
 // View to ankieta oczami konkretnej osoby.
 func View(poll api.Poll, userID string) api.Poll {
 	if poll.Owner.Id != userID {
-		poll.Declined = nil
+		poll.Declined, poll.Discord = nil, nil
 	}
 	if !MustVoteFirst(poll, userID) {
 		return poll
@@ -180,6 +204,7 @@ func View(poll api.Poll, userID string) api.Poll {
 }
 
 var (
+	ErrNotOwner       = &apperr.Error{Status: 403, Code: "not_owner", Message: "Może to zrobić tylko właściciel ankiety."}
 	errNotParticipant = &apperr.Error{Status: 403, Code: "not_participant", Message: "Nie jesteś przypisany do tej ankiety."}
 	errAlreadyVoted   = apperr.Conflict("already_voted", "Twój głos już został oddany.")
 	errVotingClosed   = apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
@@ -276,6 +301,10 @@ func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (
 	if err != nil {
 		return api.Poll{}, err
 	}
+	announcement, err := s.announcement(ctx, userID, in)
+	if err != nil {
+		return api.Poll{}, err
+	}
 	id := newID()
 	var poll api.Poll
 	err = s.st.Tx(ctx, func(q *db.Queries) error {
@@ -293,6 +322,9 @@ func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (
 			return err
 		}
 		if err := insertContent(ctx, q, id, in); err != nil {
+			return err
+		}
+		if err := setAnnouncement(ctx, q, id, announcement); err != nil {
 			return err
 		}
 		poll, err = load(ctx, q, id)
@@ -373,7 +405,7 @@ func (s *Service) change(ctx context.Context, userID, id string, fn func(q *db.Q
 func (s *Service) changeOwned(ctx context.Context, userID, id string, fn func(q *db.Queries, poll api.Poll) error) (api.Poll, error) {
 	return s.change(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
 		if poll.Owner.Id != userID {
-			return &apperr.Error{Status: 403, Code: "not_owner", Message: "Może to zrobić tylko właściciel ankiety."}
+			return ErrNotOwner
 		}
 		return fn(q, poll)
 	})
@@ -385,6 +417,10 @@ func anyVotes(poll api.Poll) bool {
 
 func (s *Service) Update(ctx context.Context, userID, id string, in api.PollInput) (api.Poll, error) {
 	in, err := normalize(in, false)
+	if err != nil {
+		return api.Poll{}, err
+	}
+	announcement, err := s.announcement(ctx, userID, in)
 	if err != nil {
 		return api.Poll{}, err
 	}
@@ -401,8 +437,34 @@ func (s *Service) Update(ctx context.Context, userID, id string, in api.PollInpu
 		if err := q.DeleteParticipants(ctx, id); err != nil {
 			return err
 		}
+		if err := setAnnouncement(ctx, q, id, announcement); err != nil {
+			return err
+		}
 		return insertContent(ctx, q, id, in)
 	})
+}
+
+// announcement sprawdza kanał Discorda przed transakcją, bo pyta o niego Discorda. Zwraca nil, gdy wynik zostaje w aplikacji.
+func (s *Service) announcement(ctx context.Context, userID string, in api.PollInput) (*db.InsertAnnouncementParams, error) {
+	if in.Discord == nil {
+		return nil, nil
+	}
+	guildName, channelName, err := s.Discord.Resolve(ctx, userID, in.Discord.GuildId, in.Discord.ChannelId)
+	if err != nil {
+		return nil, err
+	}
+	return &db.InsertAnnouncementParams{
+		GuildID: in.Discord.GuildId, GuildName: guildName, ChannelID: in.Discord.ChannelId, ChannelName: channelName,
+		Auto: flag(in.Discord.Auto), Message: in.Discord.Message,
+	}, nil
+}
+
+func setAnnouncement(ctx context.Context, q *db.Queries, id string, a *db.InsertAnnouncementParams) error {
+	if err := q.DeleteAnnouncement(ctx, id); err != nil || a == nil {
+		return err
+	}
+	a.PollID = id
+	return q.InsertAnnouncement(ctx, *a)
 }
 
 func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs []string) (api.Poll, error) {

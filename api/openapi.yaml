@@ -281,6 +281,82 @@ paths:
         "101": { description: WebSocket }
         "403": { description: Obcy Origin albo głos jeszcze nieoddany }
         "404": { description: Brak takiej ankiety }
+  /api/polls/{id}/discord:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: announcePoll
+      tags: [discord]
+      description: |
+        Właściciel wysyła wynik na Discorda, także ponownie albo gdy ankieta nie miała tego w ustawieniach.
+        Dopiero po zatrzymaniu koła.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AnnounceInput" }
+      responses:
+        "200":
+          description: Wysłano
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/discord:
+    get:
+      operationId: getDiscord
+      tags: [discord]
+      responses:
+        "200":
+          description: Serwery, do których pytający dodał bota, z kanałami, które bot widzi
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Discord" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/discord/connect:
+    get:
+      operationId: connectDiscord
+      tags: [redirect]
+      responses:
+        "302": { description: Przekierowanie do Discorda, gdzie wybiera się serwer dla bota }
+  /api/discord/callback:
+    get:
+      operationId: discordCallback
+      tags: [redirect]
+      responses:
+        "302": { description: "Powrót do `/discord` z parametrem `added` albo `error`" }
+  /api/discord/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      operationId: setDiscordChannel
+      tags: [discord]
+      description: Ustawia domyślny kanał serwera.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChannelInput" }
+      responses:
+        "204": { description: Zapisano }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: disconnectDiscord
+      tags: [discord]
+      description: Odłącza serwer od konta. Zaplanowane wiadomości na ten serwer nie zostaną wysłane.
+      responses:
+        "204": { description: Odłączono }
+        default: { $ref: "#/components/responses/Error" }
+  /api/discord/{id}/test:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: testDiscord
+      tags: [discord]
+      description: Wysyła próbną wiadomość na domyślny kanał serwera.
+      responses:
+        "204": { description: Wysłano }
+        default: { $ref: "#/components/responses/Error" }
   /api/templates:
     get:
       operationId: listTemplates
@@ -440,6 +516,83 @@ components:
           type: boolean
           x-go-type-skip-optional-pointer: true
           description: Każdy zalogowany może dołączyć; brak pola oznacza ankietę prywatną
+        discord:
+          $ref: "#/components/schemas/DiscordTarget"
+    DiscordTarget:
+      type: object
+      description: Dokąd wysłać wynik. Brak pola w ankiecie oznacza, że wynik nie trafia na Discorda.
+      required: [guildId, channelId, auto]
+      properties:
+        guildId: { type: string }
+        channelId: { type: string }
+        auto:
+          type: boolean
+          description: "`true`: samo po zatrzymaniu koła; `false`: gdy właściciel kliknie w pokoju"
+        message:
+          type: string
+          maxLength: 1000
+          x-go-type-skip-optional-pointer: true
+          description: |
+            Własna treść; pusta oznacza `defaultMessage`. Pola w nawiasach klamrowych zamieniają się na dane:
+            `{pytanie}`, `{wynik}`, `{udział}`, `{frekwencja}`, `{koło}`, `{link}`.
+    PollDiscord:
+      type: object
+      required: [guildId, guildName, channelId, channelName, auto, message]
+      properties:
+        guildId: { type: string }
+        guildName: { type: string }
+        channelId: { type: string }
+        channelName: { type: string }
+        auto: { type: boolean }
+        message: { type: string }
+        sentAt: { type: integer, format: int64 }
+        problem:
+          type: string
+          description: Dlaczego ostatnia próba wysłania się nie udała
+    AnnounceInput:
+      type: object
+      required: [guildId, channelId, message]
+      properties:
+        guildId: { type: string }
+        channelId: { type: string }
+        message: { type: string, maxLength: 1000 }
+    ChannelInput:
+      type: object
+      required: [channelId]
+      properties:
+        channelId: { type: string }
+    DiscordChannel:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+    DiscordServer:
+      type: object
+      required: [id, name, channels]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        channelId:
+          type: string
+          description: Domyślny kanał; brak pola, gdy jeszcze go nie wybrano albo bot stracił do niego dostęp
+        channels:
+          type: array
+          items: { $ref: "#/components/schemas/DiscordChannel" }
+        problem:
+          type: string
+          description: Dlaczego nie udało się pobrać kanałów
+    Discord:
+      type: object
+      required: [enabled, defaultMessage, servers]
+      properties:
+        enabled:
+          type: boolean
+          description: Czy ta instalacja VeniceVote ma skonfigurowanego bota
+        defaultMessage: { type: string }
+        servers:
+          type: array
+          items: { $ref: "#/components/schemas/DiscordServer" }
     EntriesInput:
       type: object
       required: [open]
@@ -505,7 +658,7 @@ components:
         durationMs: { type: integer, format: int64 }
     Poll:
       type: object
-      required: [id, title, status, owner, createdAt, options, voteRule, participants, eligibleCount, public, entriesOpen]
+      required: [id, title, status, owner, createdAt, options, voteRule, participants, eligibleCount, public, entriesOpen, resultOnDiscord]
       properties:
         id: { type: string }
         title: { type: string }
@@ -530,6 +683,11 @@ components:
           type: array
           description: Kto odrzucił zaproszenie; widzi to tylko właściciel
           items: { $ref: "#/components/schemas/User" }
+        resultOnDiscord:
+          type: boolean
+          description: Właściciel zaplanował wysłanie wyniku na Discorda
+        discord:
+          $ref: "#/components/schemas/PollDiscord"
         spin: { $ref: "#/components/schemas/Spin" }
     PollSummary:
       type: object

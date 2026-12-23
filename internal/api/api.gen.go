@@ -214,6 +214,18 @@ func (e ListPollsParamsScope) Valid() bool {
 	}
 }
 
+// AnnounceInput defines model for AnnounceInput.
+type AnnounceInput struct {
+	ChannelId string `json:"channelId"`
+	GuildId   string `json:"guildId"`
+	Message   string `json:"message"`
+}
+
+// ChannelInput defines model for ChannelInput.
+type ChannelInput struct {
+	ChannelId string `json:"channelId"`
+}
+
 // ChatMessage defines model for ChatMessage.
 type ChatMessage struct {
 	Author    User   `json:"author"`
@@ -253,6 +265,45 @@ type ClientReady struct {
 
 // ClientReadyType defines model for ClientReady.Type.
 type ClientReadyType string
+
+// Discord defines model for Discord.
+type Discord struct {
+	DefaultMessage string `json:"defaultMessage"`
+
+	// Enabled Czy ta instalacja VeniceVote ma skonfigurowanego bota
+	Enabled bool            `json:"enabled"`
+	Servers []DiscordServer `json:"servers"`
+}
+
+// DiscordChannel defines model for DiscordChannel.
+type DiscordChannel struct {
+	Id   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// DiscordServer defines model for DiscordServer.
+type DiscordServer struct {
+	// ChannelId Domyślny kanał; brak pola, gdy jeszcze go nie wybrano albo bot stracił do niego dostęp
+	ChannelId *string          `json:"channelId,omitempty"`
+	Channels  []DiscordChannel `json:"channels"`
+	Id        string           `json:"id"`
+	Name      string           `json:"name"`
+
+	// Problem Dlaczego nie udało się pobrać kanałów
+	Problem *string `json:"problem,omitempty"`
+}
+
+// DiscordTarget Dokąd wysłać wynik. Brak pola w ankiecie oznacza, że wynik nie trafia na Discorda.
+type DiscordTarget struct {
+	// Auto `true`: samo po zatrzymaniu koła; `false`: gdy właściciel kliknie w pokoju
+	Auto      bool   `json:"auto"`
+	ChannelId string `json:"channelId"`
+	GuildId   string `json:"guildId"`
+
+	// Message Własna treść; pusta oznacza `defaultMessage`. Pola w nawiasach klamrowych zamieniają się na dane:
+	// `{pytanie}`, `{wynik}`, `{udział}`, `{frekwencja}`, `{koło}`, `{link}`.
+	Message string `json:"message,omitempty"`
+}
 
 // EntriesInput defines model for EntriesInput.
 type EntriesInput struct {
@@ -317,7 +368,8 @@ type Poll struct {
 	CreatedAt int64 `json:"createdAt"`
 
 	// Declined Kto odrzucił zaproszenie; widzi to tylko właściciel
-	Declined *[]User `json:"declined,omitempty"`
+	Declined *[]User      `json:"declined,omitempty"`
+	Discord  *PollDiscord `json:"discord,omitempty"`
 
 	// EligibleCount Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
 	EligibleCount int `json:"eligibleCount"`
@@ -330,6 +382,9 @@ type Poll struct {
 	Participants []Participant `json:"participants"`
 	Public       bool          `json:"public"`
 
+	// ResultOnDiscord Właściciel zaplanował wysłanie wyniku na Discorda
+	ResultOnDiscord bool `json:"resultOnDiscord"`
+
 	// Spin Wycinki leżą zgodnie z ruchem wskazówek zegara od godziny 12, tam też jest wskaźnik.
 	// Koło obraca się od 0 do `targetAngle` radianów zgodnie z ruchem wskazówek.
 	Spin   *Spin      `json:"spin,omitempty"`
@@ -341,8 +396,24 @@ type Poll struct {
 	VoteRule VoteRule `json:"voteRule"`
 }
 
+// PollDiscord defines model for PollDiscord.
+type PollDiscord struct {
+	Auto        bool   `json:"auto"`
+	ChannelId   string `json:"channelId"`
+	ChannelName string `json:"channelName"`
+	GuildId     string `json:"guildId"`
+	GuildName   string `json:"guildName"`
+	Message     string `json:"message"`
+
+	// Problem Dlaczego ostatnia próba wysłania się nie udała
+	Problem *string `json:"problem,omitempty"`
+	SentAt  *int64  `json:"sentAt,omitempty"`
+}
+
 // PollInput defines model for PollInput.
 type PollInput struct {
+	// Discord Dokąd wysłać wynik. Brak pola w ankiecie oznacza, że wynik nie trafia na Discorda.
+	Discord      *DiscordTarget     `json:"discord,omitempty"`
 	Options      []OptionInput      `json:"options"`
 	Participants []ParticipantInput `json:"participants"`
 
@@ -546,11 +617,17 @@ type SearchUsersParams struct {
 	Q string `form:"q" json:"q"`
 }
 
+// SetDiscordChannelJSONRequestBody defines body for SetDiscordChannel for application/json ContentType.
+type SetDiscordChannelJSONRequestBody = ChannelInput
+
 // CreatePollJSONRequestBody defines body for CreatePoll for application/json ContentType.
 type CreatePollJSONRequestBody = PollInput
 
 // UpdatePollJSONRequestBody defines body for UpdatePoll for application/json ContentType.
 type UpdatePollJSONRequestBody = PollInput
+
+// AnnouncePollJSONRequestBody defines body for AnnouncePoll for application/json ContentType.
+type AnnouncePollJSONRequestBody = AnnounceInput
 
 // SetEntriesJSONRequestBody defines body for SetEntries for application/json ContentType.
 type SetEntriesJSONRequestBody = EntriesInput
@@ -949,6 +1026,18 @@ func (t *ServerMessage) UnmarshalJSON(b []byte) error {
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 
+	// (GET /api/discord)
+	GetDiscord(w http.ResponseWriter, r *http.Request)
+
+	// (DELETE /api/discord/{id})
+	DisconnectDiscord(w http.ResponseWriter, r *http.Request, id Id)
+
+	// (PUT /api/discord/{id})
+	SetDiscordChannel(w http.ResponseWriter, r *http.Request, id Id)
+
+	// (POST /api/discord/{id}/test)
+	TestDiscord(w http.ResponseWriter, r *http.Request, id Id)
+
 	// (GET /api/health)
 	GetHealth(w http.ResponseWriter, r *http.Request)
 
@@ -975,6 +1064,9 @@ type ServerInterface interface {
 
 	// (POST /api/polls/{id}/decline)
 	DeclinePoll(w http.ResponseWriter, r *http.Request, id Id)
+
+	// (POST /api/polls/{id}/discord)
+	AnnouncePoll(w http.ResponseWriter, r *http.Request, id Id)
 
 	// (PUT /api/polls/{id}/entries)
 	SetEntries(w http.ResponseWriter, r *http.Request, id Id)
@@ -1015,6 +1107,98 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// GetDiscord operation middleware
+func (siw *ServerInterfaceWrapper) GetDiscord(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDiscord(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DisconnectDiscord operation middleware
+func (siw *ServerInterfaceWrapper) DisconnectDiscord(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisconnectDiscord(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetDiscordChannel operation middleware
+func (siw *ServerInterfaceWrapper) SetDiscordChannel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetDiscordChannel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestDiscord operation middleware
+func (siw *ServerInterfaceWrapper) TestDiscord(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestDiscord(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // GetHealth operation middleware
 func (siw *ServerInterfaceWrapper) GetHealth(w http.ResponseWriter, r *http.Request) {
@@ -1238,6 +1422,32 @@ func (siw *ServerInterfaceWrapper) DeclinePoll(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.DeclinePoll(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AnnouncePoll operation middleware
+func (siw *ServerInterfaceWrapper) AnnouncePoll(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AnnouncePoll(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1624,6 +1834,11 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/close", wrapper.ClosePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/spin", wrapper.SpinPoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/cancel", wrapper.CancelPoll)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/discord", wrapper.AnnouncePoll)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/discord", wrapper.GetDiscord)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/discord/{id}", wrapper.DisconnectDiscord)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/discord/{id}", wrapper.SetDiscordChannel)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/discord/{id}/test", wrapper.TestDiscord)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/templates", wrapper.ListTemplates)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/templates", wrapper.CreateTemplate)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/templates/{id}", wrapper.DeleteTemplate)
@@ -1634,6 +1849,144 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 }
 
 type ErrorJSONResponse Error
+
+type GetDiscordRequestObject struct {
+}
+
+type GetDiscordResponseObject interface {
+	VisitGetDiscordResponse(w http.ResponseWriter) error
+}
+
+type GetDiscord200JSONResponse Discord
+
+func (response GetDiscord200JSONResponse) VisitGetDiscordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDiscorddefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response GetDiscorddefaultJSONResponse) VisitGetDiscordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DisconnectDiscordRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type DisconnectDiscordResponseObject interface {
+	VisitDisconnectDiscordResponse(w http.ResponseWriter) error
+}
+
+type DisconnectDiscord204Response struct {
+}
+
+func (response DisconnectDiscord204Response) VisitDisconnectDiscordResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DisconnectDiscorddefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DisconnectDiscorddefaultJSONResponse) VisitDisconnectDiscordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetDiscordChannelRequestObject struct {
+	Id   Id `json:"id"`
+	Body *SetDiscordChannelJSONRequestBody
+}
+
+type SetDiscordChannelResponseObject interface {
+	VisitSetDiscordChannelResponse(w http.ResponseWriter) error
+}
+
+type SetDiscordChannel204Response struct {
+}
+
+func (response SetDiscordChannel204Response) VisitSetDiscordChannelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type SetDiscordChanneldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response SetDiscordChanneldefaultJSONResponse) VisitSetDiscordChannelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestDiscordRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type TestDiscordResponseObject interface {
+	VisitTestDiscordResponse(w http.ResponseWriter) error
+}
+
+type TestDiscord204Response struct {
+}
+
+func (response TestDiscord204Response) VisitTestDiscordResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type TestDiscorddefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response TestDiscorddefaultJSONResponse) VisitTestDiscordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
 
 type GetHealthRequestObject struct {
 }
@@ -1951,6 +2304,46 @@ type DeclinePolldefaultJSONResponse struct {
 }
 
 func (response DeclinePolldefaultJSONResponse) VisitDeclinePollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnnouncePollRequestObject struct {
+	Id   Id `json:"id"`
+	Body *AnnouncePollJSONRequestBody
+}
+
+type AnnouncePollResponseObject interface {
+	VisitAnnouncePollResponse(w http.ResponseWriter) error
+}
+
+type AnnouncePoll200JSONResponse Poll
+
+func (response AnnouncePoll200JSONResponse) VisitAnnouncePollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnnouncePolldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response AnnouncePolldefaultJSONResponse) VisitAnnouncePollResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -2351,6 +2744,18 @@ func (response SearchUsersdefaultJSONResponse) VisitSearchUsersResponse(w http.R
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 
+	// (GET /api/discord)
+	GetDiscord(ctx context.Context, request GetDiscordRequestObject) (GetDiscordResponseObject, error)
+
+	// (DELETE /api/discord/{id})
+	DisconnectDiscord(ctx context.Context, request DisconnectDiscordRequestObject) (DisconnectDiscordResponseObject, error)
+
+	// (PUT /api/discord/{id})
+	SetDiscordChannel(ctx context.Context, request SetDiscordChannelRequestObject) (SetDiscordChannelResponseObject, error)
+
+	// (POST /api/discord/{id}/test)
+	TestDiscord(ctx context.Context, request TestDiscordRequestObject) (TestDiscordResponseObject, error)
+
 	// (GET /api/health)
 	GetHealth(ctx context.Context, request GetHealthRequestObject) (GetHealthResponseObject, error)
 
@@ -2377,6 +2782,9 @@ type StrictServerInterface interface {
 
 	// (POST /api/polls/{id}/decline)
 	DeclinePoll(ctx context.Context, request DeclinePollRequestObject) (DeclinePollResponseObject, error)
+
+	// (POST /api/polls/{id}/discord)
+	AnnouncePoll(ctx context.Context, request AnnouncePollRequestObject) (AnnouncePollResponseObject, error)
 
 	// (PUT /api/polls/{id}/entries)
 	SetEntries(ctx context.Context, request SetEntriesRequestObject) (SetEntriesResponseObject, error)
@@ -2449,6 +2857,115 @@ type strictHandler struct {
 	ssi         StrictServerInterface
 	middlewares []StrictMiddlewareFunc
 	options     StrictHTTPServerOptions
+}
+
+// GetDiscord operation middleware
+func (sh *strictHandler) GetDiscord(w http.ResponseWriter, r *http.Request) {
+	var request GetDiscordRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetDiscord(ctx, request.(GetDiscordRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDiscord")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDiscordResponseObject); ok {
+		if err := validResponse.VisitGetDiscordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DisconnectDiscord operation middleware
+func (sh *strictHandler) DisconnectDiscord(w http.ResponseWriter, r *http.Request, id Id) {
+	var request DisconnectDiscordRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DisconnectDiscord(ctx, request.(DisconnectDiscordRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DisconnectDiscord")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DisconnectDiscordResponseObject); ok {
+		if err := validResponse.VisitDisconnectDiscordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetDiscordChannel operation middleware
+func (sh *strictHandler) SetDiscordChannel(w http.ResponseWriter, r *http.Request, id Id) {
+	var request SetDiscordChannelRequestObject
+
+	request.Id = id
+
+	var body SetDiscordChannelJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetDiscordChannel(ctx, request.(SetDiscordChannelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetDiscordChannel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetDiscordChannelResponseObject); ok {
+		if err := validResponse.VisitSetDiscordChannelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestDiscord operation middleware
+func (sh *strictHandler) TestDiscord(w http.ResponseWriter, r *http.Request, id Id) {
+	var request TestDiscordRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestDiscord(ctx, request.(TestDiscordRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestDiscord")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestDiscordResponseObject); ok {
+		if err := validResponse.VisitTestDiscordResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
 }
 
 // GetHealth operation middleware
@@ -2686,6 +3203,39 @@ func (sh *strictHandler) DeclinePoll(w http.ResponseWriter, r *http.Request, id 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DeclinePollResponseObject); ok {
 		if err := validResponse.VisitDeclinePollResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AnnouncePoll operation middleware
+func (sh *strictHandler) AnnouncePoll(w http.ResponseWriter, r *http.Request, id Id) {
+	var request AnnouncePollRequestObject
+
+	request.Id = id
+
+	var body AnnouncePollJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AnnouncePoll(ctx, request.(AnnouncePollRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AnnouncePoll")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AnnouncePollResponseObject); ok {
+		if err := validResponse.VisitAnnouncePollResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

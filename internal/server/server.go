@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Sekanko/VeniceVote/internal/announce"
 	"github.com/Sekanko/VeniceVote/internal/apperr"
 	"github.com/Sekanko/VeniceVote/internal/auth"
 	"github.com/Sekanko/VeniceVote/internal/config"
@@ -19,6 +20,9 @@ import (
 // tuneHub skraca w testach czasy oczekiwania w pokoju.
 var tuneHub = func(*room.Hub) {}
 
+// tuneAnnounce skraca w testach czekanie na wysłanie wyniku.
+var tuneAnnounce = func(*announce.Service) {}
+
 // New buduje aplikację. Zadania w tle kończą się razem z ctx.
 func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler, error) {
 	authService, err := auth.New(cfg, st)
@@ -30,6 +34,9 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	hub := room.New(ctx, st, pollService)
 	tuneHub(hub)
 	pollService.Room = hub
+	announcer := announce.New(cfg, st, pollService)
+	tuneAnnounce(announcer)
+	pollService.Discord = announcer
 	authService.OnErased = func(pollIDs []string) {
 		for _, id := range pollIDs {
 			hub.Changed(id)
@@ -44,11 +51,13 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	})
 
 	private := http.NewServeMux()
-	(&rest{st: st, polls: pollService, searches: limit.New(5, 15)}).register(private)
+	(&rest{st: st, polls: pollService, announce: announcer, searches: limit.New(5, 15)}).register(private)
 	private.HandleFunc("GET /api/polls/{id}/room", hub.Handler(authService, cfg.PublicURL))
+	announcer.Routes(private)
 	mux.Handle("/api/", authService.Require(limitWrites(http.MaxBytesHandler(private, 256<<10))))
 
 	go cleanUp(ctx, st)
+	go announcer.Run(ctx)
 	return headers(sameOrigin(mux)), nil
 }
 

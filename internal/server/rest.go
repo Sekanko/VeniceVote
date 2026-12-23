@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Sekanko/VeniceVote/internal/announce"
 	"github.com/Sekanko/VeniceVote/internal/api"
 	"github.com/Sekanko/VeniceVote/internal/apperr"
 	"github.com/Sekanko/VeniceVote/internal/auth"
@@ -18,6 +19,7 @@ import (
 type rest struct {
 	st       *store.Store
 	polls    *polls.Service
+	announce *announce.Service
 	searches *limit.PerUser
 }
 
@@ -114,6 +116,28 @@ func (h *rest) SpinPoll(ctx context.Context, r api.SpinPollRequestObject) (api.S
 func (h *rest) CancelPoll(ctx context.Context, r api.CancelPollRequestObject) (api.CancelPollResponseObject, error) {
 	poll, err := h.polls.Cancel(ctx, me(ctx).Id, r.Id)
 	return api.CancelPoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
+}
+
+func (h *rest) AnnouncePoll(ctx context.Context, r api.AnnouncePollRequestObject) (api.AnnouncePollResponseObject, error) {
+	poll, err := h.announce.Send(ctx, me(ctx).Id, r.Id, *r.Body)
+	return api.AnnouncePoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
+}
+
+func (h *rest) GetDiscord(ctx context.Context, _ api.GetDiscordRequestObject) (api.GetDiscordResponseObject, error) {
+	found, err := h.announce.List(ctx, me(ctx).Id)
+	return api.GetDiscord200JSONResponse(found), err
+}
+
+func (h *rest) SetDiscordChannel(ctx context.Context, r api.SetDiscordChannelRequestObject) (api.SetDiscordChannelResponseObject, error) {
+	return api.SetDiscordChannel204Response{}, h.announce.SetChannel(ctx, me(ctx).Id, r.Id, r.Body.ChannelId)
+}
+
+func (h *rest) DisconnectDiscord(ctx context.Context, r api.DisconnectDiscordRequestObject) (api.DisconnectDiscordResponseObject, error) {
+	return api.DisconnectDiscord204Response{}, h.announce.Disconnect(ctx, me(ctx).Id, r.Id)
+}
+
+func (h *rest) TestDiscord(ctx context.Context, r api.TestDiscordRequestObject) (api.TestDiscordResponseObject, error) {
+	return api.TestDiscord204Response{}, h.announce.Test(ctx, me(ctx).Id, r.Id)
 }
 
 func (h *rest) ListTemplates(ctx context.Context, _ api.ListTemplatesRequestObject) (api.ListTemplatesResponseObject, error) {

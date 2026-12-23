@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Sekanko/VeniceVote/internal/config"
+	"github.com/Sekanko/VeniceVote/internal/discordtest"
 	"github.com/Sekanko/VeniceVote/internal/oidctest"
 	"github.com/Sekanko/VeniceVote/internal/server"
 	"github.com/Sekanko/VeniceVote/internal/store"
@@ -21,10 +22,11 @@ import (
 
 // app to cały backend na prawdziwym porcie, z bazą w pliku i zastępczym SekankoAuth.
 type app struct {
-	t    *testing.T
-	url  string
-	oidc *oidctest.Server
-	st   *store.Store
+	t       *testing.T
+	url     string
+	oidc    *oidctest.Server
+	discord *discordtest.Server
+	st      *store.Store
 }
 
 func newApp(t *testing.T) *app {
@@ -39,6 +41,9 @@ func newApp(t *testing.T) *app {
 		oidctest.User{ID: "celina", Name: "Żaneta"}, oidctest.User{ID: "dawid", Name: "Dawid"},
 		oidctest.User{ID: "ewa", Name: "Ewa"})
 	provider.Config.Handler = oidc
+	discord := discordtest.New("bot", "sekret", "token")
+	discordURL := httptest.NewServer(discord)
+	t.Cleanup(discordURL.Close)
 
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -50,13 +55,14 @@ func newApp(t *testing.T) *app {
 	handler, err := server.New(ctx, config.Config{
 		PublicURL: backend.URL, Issuer: provider.URL, ClientID: "venicevote", ClientSecret: "tajne",
 		SecretKey: bytes.Repeat([]byte{7}, 32),
+		Discord:   config.Discord{URL: discordURL.URL, ClientID: "bot", ClientSecret: "sekret", BotToken: "token"},
 	}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	backend.Config.Handler = handler
 	t.Cleanup(func() { cancel(); backend.Close(); st.Close() })
-	return &app{t: t, url: backend.URL, oidc: oidc, st: st}
+	return &app{t: t, url: backend.URL, oidc: oidc, discord: discord, st: st}
 }
 
 // client to jedna przeglądarka: ma własne ciasteczka i nie podąża sama za przekierowaniami.

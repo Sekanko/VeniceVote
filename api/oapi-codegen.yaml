@@ -5,7 +5,7 @@ generate:
   strict-server: true
   models: true
 output-options:
-  # Logowanie to przekierowania i tokeny, a pokój to WebSocket: te trasy są pisane ręcznie.
-  exclude-tags: [auth, room]
+  # Logowanie i dodawanie bota to przekierowania i tokeny, a pokój to WebSocket: te trasy są pisane ręcznie.
+  exclude-tags: [auth, redirect, room]
   # Typy wiadomości pokoju nie wynikają z żadnej trasy REST, a są potrzebne w Go.
   skip-prune: true

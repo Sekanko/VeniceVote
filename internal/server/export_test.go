@@ -3,6 +3,7 @@ package server
 import (
 	"time"
 
+	"github.com/Sekanko/VeniceVote/internal/announce"
 	"github.com/Sekanko/VeniceVote/internal/room"
 )
 
@@ -12,6 +13,7 @@ const (
 )
 
 func init() {
+	tuneAnnounce = func(s *announce.Service) { s.CheckEvery, s.Pause = 50*time.Millisecond, 0 }
 	tuneHub = func(h *room.Hub) {
 		h.ReturnGrace, h.ArrivalGrace, h.RecheckEvery = TestReturnGrace, TestArrivalGrace, 100*time.Millisecond
 	}

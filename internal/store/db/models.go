@@ -8,6 +8,13 @@ import (
 	"database/sql"
 )
 
+type DiscordGuild struct {
+	UserID    string
+	GuildID   string
+	Name      string
+	ChannelID string
+}
+
 type Message struct {
 	ID        string
 	PollID    string
@@ -25,6 +32,20 @@ type Poll struct {
 	CreatedAt   int64
 	Public      int64
 	EntriesOpen int64
+}
+
+type PollAnnouncement struct {
+	PollID      string
+	GuildID     string
+	GuildName   string
+	ChannelID   string
+	ChannelName string
+	Auto        int64
+	Message     string
+	SentAt      sql.NullInt64
+	Problem     string
+	Attempts    int64
+	NextTryAt   int64
 }
 
 type PollDecline struct {

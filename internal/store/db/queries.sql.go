@@ -54,6 +54,32 @@ func (q *Queries) CountTemplates(ctx context.Context, ownerID string) (int64, er
 	return count, err
 }
 
+const deleteAnnouncement = `-- name: DeleteAnnouncement :exec
+DELETE FROM poll_announcements WHERE poll_id = ?
+`
+
+func (q *Queries) DeleteAnnouncement(ctx context.Context, pollID string) error {
+	_, err := q.db.ExecContext(ctx, deleteAnnouncement, pollID)
+	return err
+}
+
+const deleteDiscordGuild = `-- name: DeleteDiscordGuild :execrows
+DELETE FROM discord_guilds WHERE user_id = ? AND guild_id = ?
+`
+
+type DeleteDiscordGuildParams struct {
+	UserID  string
+	GuildID string
+}
+
+func (q *Queries) DeleteDiscordGuild(ctx context.Context, arg DeleteDiscordGuildParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteDiscordGuild, arg.UserID, arg.GuildID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
 DELETE FROM sessions WHERE expires_at <= ?
 `
@@ -137,6 +163,50 @@ DELETE FROM users WHERE id = ?
 func (q *Queries) DeleteUser(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteUser, id)
 	return err
+}
+
+const getAnnouncement = `-- name: GetAnnouncement :one
+SELECT poll_id, guild_id, guild_name, channel_id, channel_name, auto, message, sent_at, problem, attempts, next_try_at FROM poll_announcements WHERE poll_id = ?
+`
+
+func (q *Queries) GetAnnouncement(ctx context.Context, pollID string) (PollAnnouncement, error) {
+	row := q.db.QueryRowContext(ctx, getAnnouncement, pollID)
+	var i PollAnnouncement
+	err := row.Scan(
+		&i.PollID,
+		&i.GuildID,
+		&i.GuildName,
+		&i.ChannelID,
+		&i.ChannelName,
+		&i.Auto,
+		&i.Message,
+		&i.SentAt,
+		&i.Problem,
+		&i.Attempts,
+		&i.NextTryAt,
+	)
+	return i, err
+}
+
+const getDiscordGuild = `-- name: GetDiscordGuild :one
+SELECT user_id, guild_id, name, channel_id FROM discord_guilds WHERE user_id = ? AND guild_id = ?
+`
+
+type GetDiscordGuildParams struct {
+	UserID  string
+	GuildID string
+}
+
+func (q *Queries) GetDiscordGuild(ctx context.Context, arg GetDiscordGuildParams) (DiscordGuild, error) {
+	row := q.db.QueryRowContext(ctx, getDiscordGuild, arg.UserID, arg.GuildID)
+	var i DiscordGuild
+	err := row.Scan(
+		&i.UserID,
+		&i.GuildID,
+		&i.Name,
+		&i.ChannelID,
+	)
+	return i, err
 }
 
 const getPoll = `-- name: GetPoll :one
@@ -245,6 +315,34 @@ func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (Templ
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const insertAnnouncement = `-- name: InsertAnnouncement :exec
+INSERT INTO poll_announcements (poll_id, guild_id, guild_name, channel_id, channel_name, auto, message)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertAnnouncementParams struct {
+	PollID      string
+	GuildID     string
+	GuildName   string
+	ChannelID   string
+	ChannelName string
+	Auto        int64
+	Message     string
+}
+
+func (q *Queries) InsertAnnouncement(ctx context.Context, arg InsertAnnouncementParams) error {
+	_, err := q.db.ExecContext(ctx, insertAnnouncement,
+		arg.PollID,
+		arg.GuildID,
+		arg.GuildName,
+		arg.ChannelID,
+		arg.ChannelName,
+		arg.Auto,
+		arg.Message,
+	)
+	return err
 }
 
 const insertChoice = `-- name: InsertChoice :exec
@@ -595,6 +693,105 @@ func (q *Queries) ListDeclined(ctx context.Context, pollID string) ([]User, erro
 			&i.SearchName,
 			&i.AvatarUrl,
 			&i.Ghost,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDiscordGuilds = `-- name: ListDiscordGuilds :many
+SELECT user_id, guild_id, name, channel_id FROM discord_guilds WHERE user_id = ? ORDER BY name, guild_id
+`
+
+func (q *Queries) ListDiscordGuilds(ctx context.Context, userID string) ([]DiscordGuild, error) {
+	rows, err := q.db.QueryContext(ctx, listDiscordGuilds, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DiscordGuild{}
+	for rows.Next() {
+		var i DiscordGuild
+		if err := rows.Scan(
+			&i.UserID,
+			&i.GuildID,
+			&i.Name,
+			&i.ChannelID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueAnnouncements = `-- name: ListDueAnnouncements :many
+SELECT a.poll_id, a.guild_id, a.guild_name, a.channel_id, a.channel_name, a.auto, a.message, a.sent_at, a.problem, a.attempts, a.next_try_at, polls.owner_id
+FROM poll_announcements a
+JOIN spins ON spins.poll_id = a.poll_id
+JOIN polls ON polls.id = a.poll_id
+WHERE a.auto = 1 AND a.sent_at IS NULL AND a.attempts < ?1 AND a.next_try_at <= ?2
+  AND spins.start_at + spins.duration_ms <= CAST(?3 AS INTEGER)
+LIMIT 20
+`
+
+type ListDueAnnouncementsParams struct {
+	MaxAttempts   int64
+	Now           int64
+	StoppedBefore int64
+}
+
+type ListDueAnnouncementsRow struct {
+	PollID      string
+	GuildID     string
+	GuildName   string
+	ChannelID   string
+	ChannelName string
+	Auto        int64
+	Message     string
+	SentAt      sql.NullInt64
+	Problem     string
+	Attempts    int64
+	NextTryAt   int64
+	OwnerID     string
+}
+
+func (q *Queries) ListDueAnnouncements(ctx context.Context, arg ListDueAnnouncementsParams) ([]ListDueAnnouncementsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueAnnouncements, arg.MaxAttempts, arg.Now, arg.StoppedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDueAnnouncementsRow{}
+	for rows.Next() {
+		var i ListDueAnnouncementsRow
+		if err := rows.Scan(
+			&i.PollID,
+			&i.GuildID,
+			&i.GuildName,
+			&i.ChannelID,
+			&i.ChannelName,
+			&i.Auto,
+			&i.Message,
+			&i.SentAt,
+			&i.Problem,
+			&i.Attempts,
+			&i.NextTryAt,
+			&i.OwnerID,
 		); err != nil {
 			return nil, err
 		}
@@ -1096,6 +1293,41 @@ func (q *Queries) ListUsers(ctx context.Context, ids []string) ([]User, error) {
 	return items, nil
 }
 
+const markAnnounced = `-- name: MarkAnnounced :exec
+UPDATE poll_announcements SET sent_at = ?, problem = '' WHERE poll_id = ?
+`
+
+type MarkAnnouncedParams struct {
+	SentAt sql.NullInt64
+	PollID string
+}
+
+func (q *Queries) MarkAnnounced(ctx context.Context, arg MarkAnnouncedParams) error {
+	_, err := q.db.ExecContext(ctx, markAnnounced, arg.SentAt, arg.PollID)
+	return err
+}
+
+const markAnnouncementFailed = `-- name: MarkAnnouncementFailed :exec
+UPDATE poll_announcements SET problem = ?, attempts = ?, next_try_at = ? WHERE poll_id = ? AND sent_at IS NULL
+`
+
+type MarkAnnouncementFailedParams struct {
+	Problem   string
+	Attempts  int64
+	NextTryAt int64
+	PollID    string
+}
+
+func (q *Queries) MarkAnnouncementFailed(ctx context.Context, arg MarkAnnouncementFailedParams) error {
+	_, err := q.db.ExecContext(ctx, markAnnouncementFailed,
+		arg.Problem,
+		arg.Attempts,
+		arg.NextTryAt,
+		arg.PollID,
+	)
+	return err
+}
+
 const markEventProcessed = `-- name: MarkEventProcessed :execrows
 INSERT INTO processed_events (jti, processed_at) VALUES (?, ?) ON CONFLICT DO NOTHING
 `
@@ -1179,6 +1411,37 @@ func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) erro
 	return err
 }
 
+const saveManualAnnouncement = `-- name: SaveManualAnnouncement :exec
+INSERT INTO poll_announcements (poll_id, guild_id, guild_name, channel_id, channel_name, auto, message, sent_at)
+VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+ON CONFLICT (poll_id) DO UPDATE SET guild_id = excluded.guild_id, guild_name = excluded.guild_name,
+                                    channel_id = excluded.channel_id, channel_name = excluded.channel_name,
+                                    message = excluded.message, sent_at = excluded.sent_at, problem = ''
+`
+
+type SaveManualAnnouncementParams struct {
+	PollID      string
+	GuildID     string
+	GuildName   string
+	ChannelID   string
+	ChannelName string
+	Message     string
+	SentAt      sql.NullInt64
+}
+
+func (q *Queries) SaveManualAnnouncement(ctx context.Context, arg SaveManualAnnouncementParams) error {
+	_, err := q.db.ExecContext(ctx, saveManualAnnouncement,
+		arg.PollID,
+		arg.GuildID,
+		arg.GuildName,
+		arg.ChannelID,
+		arg.ChannelName,
+		arg.Message,
+		arg.SentAt,
+	)
+	return err
+}
+
 const searchUsers = `-- name: SearchUsers :many
 SELECT id, display_name, search_name, avatar_url, ghost FROM users
 WHERE ghost = 0 AND instr(search_name, ?1) > 0
@@ -1213,6 +1476,21 @@ func (q *Queries) SearchUsers(ctx context.Context, term string) ([]User, error) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const setDiscordChannel = `-- name: SetDiscordChannel :exec
+UPDATE discord_guilds SET channel_id = ? WHERE user_id = ? AND guild_id = ?
+`
+
+type SetDiscordChannelParams struct {
+	ChannelID string
+	UserID    string
+	GuildID   string
+}
+
+func (q *Queries) SetDiscordChannel(ctx context.Context, arg SetDiscordChannelParams) error {
+	_, err := q.db.ExecContext(ctx, setDiscordChannel, arg.ChannelID, arg.UserID, arg.GuildID)
+	return err
 }
 
 const setEntriesOpen = `-- name: SetEntriesOpen :exec
@@ -1254,6 +1532,20 @@ type SetTemplateConfigParams struct {
 
 func (q *Queries) SetTemplateConfig(ctx context.Context, arg SetTemplateConfigParams) error {
 	_, err := q.db.ExecContext(ctx, setTemplateConfig, arg.Config, arg.ID)
+	return err
+}
+
+const stopAnnouncing = `-- name: StopAnnouncing :exec
+UPDATE poll_announcements SET attempts = ?1 WHERE poll_id = ?2 AND sent_at IS NULL
+`
+
+type StopAnnouncingParams struct {
+	MaxAttempts int64
+	PollID      string
+}
+
+func (q *Queries) StopAnnouncing(ctx context.Context, arg StopAnnouncingParams) error {
+	_, err := q.db.ExecContext(ctx, stopAnnouncing, arg.MaxAttempts, arg.PollID)
 	return err
 }
 
@@ -1331,6 +1623,22 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
 		arg.AvatarUrl,
 		arg.ID,
 	)
+	return err
+}
+
+const upsertDiscordGuild = `-- name: UpsertDiscordGuild :exec
+INSERT INTO discord_guilds (user_id, guild_id, name) VALUES (?, ?, ?)
+ON CONFLICT (user_id, guild_id) DO UPDATE SET name = excluded.name
+`
+
+type UpsertDiscordGuildParams struct {
+	UserID  string
+	GuildID string
+	Name    string
+}
+
+func (q *Queries) UpsertDiscordGuild(ctx context.Context, arg UpsertDiscordGuildParams) error {
+	_, err := q.db.ExecContext(ctx, upsertDiscordGuild, arg.UserID, arg.GuildID, arg.Name)
 	return err
 }
 
