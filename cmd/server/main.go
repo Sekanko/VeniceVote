@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,9 +40,13 @@ func run() error {
 	}
 	defer st.Close()
 
+	handler, err := server.New(ctx, cfg, st)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           server.New(ctx, cfg, st),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -71,7 +76,7 @@ func health() int {
 		addr = ":8082"
 	}
 	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1" + addr[max(0, lastColon(addr)):] + "/api/health")
+	resp, err := client.Get("http://127.0.0.1" + addr[strings.LastIndex(addr, ":"):] + "/api/health")
 	if err != nil {
 		return 1
 	}
@@ -80,13 +85,4 @@ func health() int {
 		return 1
 	}
 	return 0
-}
-
-func lastColon(s string) int {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return i
-		}
-	}
-	return -1
 }

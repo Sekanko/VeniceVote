@@ -117,7 +117,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListParticipations :many
 SELECT polls.id, polls.status
 FROM poll_participants p JOIN polls ON polls.id = p.poll_id
-WHERE p.user_id = ?;
+WHERE p.user_id = sqlc.arg(user_id) AND polls.owner_id <> sqlc.arg(user_id);
 
 -- name: ReassignParticipant :exec
 UPDATE poll_participants SET user_id = sqlc.arg(new_id)
@@ -155,6 +155,12 @@ SELECT * FROM templates WHERE id = ? AND owner_id = ?;
 
 -- name: ListTemplates :many
 SELECT * FROM templates WHERE owner_id = ? ORDER BY id DESC;
+
+-- name: ListTemplatesMentioning :many
+SELECT * FROM templates WHERE owner_id <> sqlc.arg(user_id) AND instr(config, sqlc.arg(user_id)) > 0;
+
+-- name: SetTemplateConfig :exec
+UPDATE templates SET config = ? WHERE id = ?;
 
 -- name: CountTemplates :one
 SELECT count(*) FROM templates WHERE owner_id = ?;

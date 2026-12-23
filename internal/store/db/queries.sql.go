@@ -740,7 +740,7 @@ func (q *Queries) ListParticipants(ctx context.Context, pollID string) ([]ListPa
 const listParticipations = `-- name: ListParticipations :many
 SELECT polls.id, polls.status
 FROM poll_participants p JOIN polls ON polls.id = p.poll_id
-WHERE p.user_id = ?
+WHERE p.user_id = ?1 AND polls.owner_id <> ?1
 `
 
 type ListParticipationsRow struct {
@@ -777,6 +777,39 @@ SELECT id, owner_id, name, config, created_at FROM templates WHERE owner_id = ? 
 
 func (q *Queries) ListTemplates(ctx context.Context, ownerID string) ([]Template, error) {
 	rows, err := q.db.QueryContext(ctx, listTemplates, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Template{}
+	for rows.Next() {
+		var i Template
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Name,
+			&i.Config,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTemplatesMentioning = `-- name: ListTemplatesMentioning :many
+SELECT id, owner_id, name, config, created_at FROM templates WHERE owner_id <> ?1 AND instr(config, ?1) > 0
+`
+
+func (q *Queries) ListTemplatesMentioning(ctx context.Context, userID string) ([]Template, error) {
+	rows, err := q.db.QueryContext(ctx, listTemplatesMentioning, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -977,6 +1010,20 @@ type SetPollStatusParams struct {
 
 func (q *Queries) SetPollStatus(ctx context.Context, arg SetPollStatusParams) error {
 	_, err := q.db.ExecContext(ctx, setPollStatus, arg.Status, arg.ID)
+	return err
+}
+
+const setTemplateConfig = `-- name: SetTemplateConfig :exec
+UPDATE templates SET config = ? WHERE id = ?
+`
+
+type SetTemplateConfigParams struct {
+	Config string
+	ID     string
+}
+
+func (q *Queries) SetTemplateConfig(ctx context.Context, arg SetTemplateConfigParams) error {
+	_, err := q.db.ExecContext(ctx, setTemplateConfig, arg.Config, arg.ID)
 	return err
 }
 
