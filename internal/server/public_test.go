@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -143,4 +145,59 @@ func TestDeclinedPersonCanComeBack(t *testing.T) {
 	if got := anna.poll(poll.Id); got.Declined != nil || len(got.Participants) != 2 {
 		t.Fatalf("po powrocie: %+v", got)
 	}
+}
+
+func TestTurnoutCountsEveryoneInvited(t *testing.T) {
+	a := newApp(t)
+	anna, bartek, celina := a.login("anna"), a.login("bartek"), a.login("celina")
+	a.login("dawid") // zaproszony, ale się nie zjawi
+	poll := anna.create(dinner("anna", "bartek", "celina", "dawid"))
+	path := "/api/polls/" + poll.Id
+	check := func(when string, participants, eligible int) {
+		t.Helper()
+		full, item := anna.poll(poll.Id), anna.listed(poll.Id)
+		if len(full.Participants) != participants || full.EligibleCount != eligible {
+			t.Fatalf("%s: %d głosujących, %d uprawnionych", when, len(full.Participants), full.EligibleCount)
+		}
+		if item.ParticipantCount != participants || item.EligibleCount != eligible {
+			t.Fatalf("%s, na liście: %+v", when, item)
+		}
+	}
+	check("na początku", 4, 4)
+	bartek.must(204, "POST", path+"/decline", nil, nil)
+	check("po odrzuceniu", 3, 4)
+	in := dinner("anna", "bartek", "celina", "dawid")
+	anna.must(200, "PUT", path, in, &poll)
+	check("po ponownym zaproszeniu", 4, 4)
+	bartek.must(204, "POST", path+"/decline", nil, nil)
+
+	anna.vote(poll, 0)
+	celina.vote(poll, 1)
+	if got := celina.poll(poll.Id); got.EligibleCount != 4 || got.Declined != nil {
+		t.Fatalf("frekwencja dla pozostałych: %+v", got)
+	}
+	anna.must(200, "POST", path+"/spin", nil, nil)
+	check("po losowaniu", 3, 4)
+	if got := anna.listed(poll.Id).VoteCount; got != 2 {
+		t.Fatalf("oddane głosy: %d", got)
+	}
+
+	// Usunięcie konta nie zmienia frekwencji zakończonej ankiety.
+	for i, id := range []string{"bartek", "dawid"} {
+		if got := a.notify(a.oidc.Sign("secevent+jwt", a.deletionClaims(id, fmt.Sprint("j", i)))); got != 202 {
+			t.Fatal(got)
+		}
+		check("po usunięciu konta "+id, 3, 4)
+	}
+	if got := *anna.poll(poll.Id).Declined; got[0].Deleted == nil || got[0].Id == "bartek" {
+		t.Fatalf("odrzucenie nadal wskazuje usunięte konto: %+v", got)
+	}
+}
+
+func (c *client) listed(id string) api.PollSummary {
+	c.t.Helper()
+	var page api.PollPage
+	c.must(200, "GET", "/api/polls?scope=owned", nil, &page)
+	i := slices.IndexFunc(page.Items, func(p api.PollSummary) bool { return p.Id == id })
+	return page.Items[i]
 }

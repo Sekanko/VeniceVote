@@ -464,6 +464,7 @@ func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) 
 const listAssignedPolls = `-- name: ListAssignedPolls :many
 SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        CAST(me.voted_at IS NOT NULL AS INTEGER) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -488,6 +489,7 @@ type ListAssignedPollsRow struct {
 	Poll             Poll
 	User             User
 	ParticipantCount int64
+	EligibleCount    int64
 	VoteCount        int64
 	HasVoted         int64
 	WinnerLabel      sql.NullString
@@ -524,6 +526,7 @@ func (q *Queries) ListAssignedPolls(ctx context.Context, arg ListAssignedPollsPa
 			&i.User.AvatarUrl,
 			&i.User.Ghost,
 			&i.ParticipantCount,
+			&i.EligibleCount,
 			&i.VoteCount,
 			&i.HasVoted,
 			&i.WinnerLabel,
@@ -596,6 +599,36 @@ func (q *Queries) ListDeclined(ctx context.Context, pollID string) ([]User, erro
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFinishedDeclines = `-- name: ListFinishedDeclines :many
+SELECT d.poll_id
+FROM poll_declines d JOIN polls ON polls.id = d.poll_id
+WHERE d.user_id = ?1 AND polls.owner_id <> ?1 AND polls.status = 'finished'
+  AND NOT EXISTS (SELECT 1 FROM poll_participants p WHERE p.poll_id = d.poll_id AND p.user_id = d.user_id)
+`
+
+func (q *Queries) ListFinishedDeclines(ctx context.Context, userID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listFinishedDeclines, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var poll_id string
+		if err := rows.Scan(&poll_id); err != nil {
+			return nil, err
+		}
+		items = append(items, poll_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -715,6 +748,7 @@ func (q *Queries) ListOwnedPollIds(ctx context.Context, ownerID string) ([]strin
 const listOwnedPolls = `-- name: ListOwnedPolls :many
 SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL AND p.user_id = polls.owner_id) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -738,6 +772,7 @@ type ListOwnedPollsRow struct {
 	Poll             Poll
 	User             User
 	ParticipantCount int64
+	EligibleCount    int64
 	VoteCount        int64
 	HasVoted         int64
 	WinnerLabel      sql.NullString
@@ -774,6 +809,7 @@ func (q *Queries) ListOwnedPolls(ctx context.Context, arg ListOwnedPollsParams) 
 			&i.User.AvatarUrl,
 			&i.User.Ghost,
 			&i.ParticipantCount,
+			&i.EligibleCount,
 			&i.VoteCount,
 			&i.HasVoted,
 			&i.WinnerLabel,
@@ -875,6 +911,7 @@ func (q *Queries) ListParticipations(ctx context.Context, userID string) ([]List
 const listPublicPolls = `-- name: ListPublicPolls :many
 SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        CAST(0 AS INTEGER) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -898,6 +935,7 @@ type ListPublicPollsRow struct {
 	Poll             Poll
 	User             User
 	ParticipantCount int64
+	EligibleCount    int64
 	VoteCount        int64
 	HasVoted         int64
 	WinnerLabel      sql.NullString
@@ -929,6 +967,7 @@ func (q *Queries) ListPublicPolls(ctx context.Context, arg ListPublicPollsParams
 			&i.User.AvatarUrl,
 			&i.User.Ghost,
 			&i.ParticipantCount,
+			&i.EligibleCount,
 			&i.VoteCount,
 			&i.HasVoted,
 			&i.WinnerLabel,

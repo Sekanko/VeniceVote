@@ -505,7 +505,7 @@ components:
         durationMs: { type: integer, format: int64 }
     Poll:
       type: object
-      required: [id, title, status, owner, createdAt, options, voteRule, participants, public, entriesOpen]
+      required: [id, title, status, owner, createdAt, options, voteRule, participants, eligibleCount, public, entriesOpen]
       properties:
         id: { type: string }
         title: { type: string }
@@ -519,6 +519,9 @@ components:
         participants:
           type: array
           items: { $ref: "#/components/schemas/Participant" }
+        eligibleCount:
+          type: integer
+          description: Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
         public: { type: boolean }
         entriesOpen:
           type: boolean
@@ -530,7 +533,7 @@ components:
         spin: { $ref: "#/components/schemas/Spin" }
     PollSummary:
       type: object
-      required: [id, title, status, owner, createdAt, participantCount, voteCount, hasVoted, public]
+      required: [id, title, status, owner, createdAt, participantCount, eligibleCount, voteCount, hasVoted, public]
       properties:
         id: { type: string }
         title: { type: string }
@@ -538,6 +541,9 @@ components:
         owner: { $ref: "#/components/schemas/User" }
         createdAt: { type: integer, format: int64 }
         participantCount: { type: integer }
+        eligibleCount:
+          type: integer
+          description: Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
         voteCount: { type: integer }
         hasVoted: { type: boolean }
         public: { type: boolean }

@@ -319,6 +319,9 @@ type Poll struct {
 	// Declined Kto odrzucił zaproszenie; widzi to tylko właściciel
 	Declined *[]User `json:"declined,omitempty"`
 
+	// EligibleCount Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
+	EligibleCount int `json:"eligibleCount"`
+
 	// EntriesOpen Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
 	EntriesOpen  bool          `json:"entriesOpen"`
 	Id           string        `json:"id"`
@@ -373,7 +376,10 @@ type PollStatus string
 
 // PollSummary defines model for PollSummary.
 type PollSummary struct {
-	CreatedAt        int64      `json:"createdAt"`
+	CreatedAt int64 `json:"createdAt"`
+
+	// EligibleCount Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
+	EligibleCount    int        `json:"eligibleCount"`
 	HasVoted         bool       `json:"hasVoted"`
 	Id               string     `json:"id"`
 	Owner            User       `json:"owner"`

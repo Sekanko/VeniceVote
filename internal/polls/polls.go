@@ -128,6 +128,7 @@ func load(ctx context.Context, q *db.Queries, id string) (api.Poll, error) {
 	if err != nil {
 		return poll, err
 	}
+	poll.EligibleCount = len(participants) + len(declined)
 	if len(declined) > 0 {
 		users := make([]api.User, len(declined))
 		for i, u := range declined {
@@ -259,7 +260,7 @@ func (s *Service) List(ctx context.Context, userID string, scope api.ListPollsPa
 	for _, row := range rows {
 		item := api.PollSummary{
 			Id: row.Poll.ID, Title: row.Poll.Title, Status: api.PollStatus(row.Poll.Status), Owner: User(row.User),
-			CreatedAt: row.Poll.CreatedAt, ParticipantCount: int(row.ParticipantCount), VoteCount: int(row.VoteCount),
+			CreatedAt: row.Poll.CreatedAt, ParticipantCount: int(row.ParticipantCount), EligibleCount: int(row.EligibleCount), VoteCount: int(row.VoteCount),
 			HasVoted: row.HasVoted != 0, Public: row.Poll.Public != 0,
 		}
 		if row.WinnerLabel.Valid && row.StartAt.Int64+row.DurationMs.Int64 <= s.now().UnixMilli() {

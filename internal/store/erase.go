@@ -16,7 +16,7 @@ const ghostName = "Dawny gracz"
 // EraseUser usuwa wszystkie dane konta i zwraca id ankiet, które się przez to zmieniły.
 //
 // Ankiety, szablony i wiadomości tej osoby znikają. W cudzych zakończonych ankietach zostaje anonimowy
-// „Dawny gracz” (osobny w każdej ankiecie), żeby historia właściciela dalej zgadzała się z kołem.
+// „Dawny gracz” (osobny w każdej ankiecie), żeby historia właściciela dalej zgadzała się z kołem i frekwencją.
 // Powtórzone powiadomienie (to samo jti) nic nie robi.
 func (s *Store) EraseUser(ctx context.Context, userID, jti string, now time.Time) ([]string, error) {
 	// Najpierw lista: jeśli zapis się nie uda, SekankoAuth ponowi powiadomienie, a dwa wpisy nie szkodzą.
@@ -36,6 +36,20 @@ func (s *Store) erase(ctx context.Context, userID, jti string, now time.Time) ([
 		if changed, err = q.ListOwnedPollIds(ctx, userID); err != nil {
 			return err
 		}
+		declines, err := q.ListFinishedDeclines(ctx, userID)
+		if err != nil {
+			return err
+		}
+		for _, pollID := range declines {
+			changed = append(changed, pollID)
+			ghost, err := newGhost(ctx, q)
+			if err != nil {
+				return err
+			}
+			if err := q.InsertDecline(ctx, db.InsertDeclineParams{PollID: pollID, UserID: ghost}); err != nil {
+				return err
+			}
+		}
 		participations, err := q.ListParticipations(ctx, userID)
 		if err != nil {
 			return err
@@ -45,8 +59,8 @@ func (s *Store) erase(ctx context.Context, userID, jti string, now time.Time) ([
 			if p.Status != "finished" {
 				continue // zniknie razem z kontem
 			}
-			ghost := uuid.NewString()
-			if err := q.InsertGhost(ctx, db.InsertGhostParams{ID: ghost, DisplayName: ghostName}); err != nil {
+			ghost, err := newGhost(ctx, q)
+			if err != nil {
 				return err
 			}
 			if err := q.ReassignParticipant(ctx, db.ReassignParticipantParams{NewID: ghost, PollID: p.ID, OldID: userID}); err != nil {
@@ -63,6 +77,11 @@ func (s *Store) erase(ctx context.Context, userID, jti string, now time.Time) ([
 	}
 	s.truncateWAL(ctx)
 	return changed, nil
+}
+
+func newGhost(ctx context.Context, q *db.Queries) (string, error) {
+	id := uuid.NewString()
+	return id, q.InsertGhost(ctx, db.InsertGhostParams{ID: id, DisplayName: ghostName})
 }
 
 // truncateWAL: secure_delete zeruje dane w bazie, ale stare strony zostają w pliku WAL do jego skrócenia.

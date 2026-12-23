@@ -32,6 +32,11 @@ type PollDecline struct {
 	UserID string
 }
 
+type PollEligible struct {
+	PollID string
+	UserID string
+}
+
 type PollOption struct {
 	ID       string
 	PollID   string

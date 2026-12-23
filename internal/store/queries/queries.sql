@@ -113,6 +113,7 @@ SELECT * FROM vote_choices WHERE poll_id = ?;
 -- name: ListOwnedPolls :many
 SELECT sqlc.embed(polls), sqlc.embed(users),
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL AND p.user_id = polls.owner_id) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -127,6 +128,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListAssignedPolls :many
 SELECT sqlc.embed(polls), sqlc.embed(users),
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        CAST(me.voted_at IS NOT NULL AS INTEGER) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -142,6 +144,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListPublicPolls :many
 SELECT sqlc.embed(polls), sqlc.embed(users),
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_eligible e WHERE e.poll_id = polls.id) AS eligible_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        CAST(0 AS INTEGER) AS has_voted,
        spins.winner_label, spins.start_at, spins.duration_ms
@@ -162,6 +165,12 @@ WHERE p.user_id = sqlc.arg(user_id) AND polls.owner_id <> sqlc.arg(user_id);
 -- name: ReassignParticipant :exec
 UPDATE poll_participants SET user_id = sqlc.arg(new_id)
 WHERE poll_id = sqlc.arg(poll_id) AND user_id = sqlc.arg(old_id);
+
+-- name: ListFinishedDeclines :many
+SELECT d.poll_id
+FROM poll_declines d JOIN polls ON polls.id = d.poll_id
+WHERE d.user_id = sqlc.arg(user_id) AND polls.owner_id <> sqlc.arg(user_id) AND polls.status = 'finished'
+  AND NOT EXISTS (SELECT 1 FROM poll_participants p WHERE p.poll_id = d.poll_id AND p.user_id = d.user_id);
 
 -- name: ListOwnedPollIds :many
 SELECT id FROM polls WHERE owner_id = ?;
