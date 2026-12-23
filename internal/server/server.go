@@ -46,10 +46,22 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	private := http.NewServeMux()
 	(&rest{st: st, polls: pollService, searches: limit.New(5, 15)}).register(private)
 	private.HandleFunc("GET /api/polls/{id}/room", hub.Handler(authService, cfg.PublicURL))
-	mux.Handle("/api/", authService.Require(http.MaxBytesHandler(private, 256<<10)))
+	mux.Handle("/api/", authService.Require(limitWrites(http.MaxBytesHandler(private, 256<<10))))
 
 	go cleanUp(ctx, st)
 	return headers(sameOrigin(mux)), nil
+}
+
+// limitWrites ogranicza tempo zmian jednej osoby; odczyty i WebSockety (GET) przepuszcza.
+func limitWrites(next http.Handler) http.Handler {
+	writes := limit.New(5, 60)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !writes.Allow(auth.FromContext(r.Context()).User.ID) {
+			apperr.Write(w, apperr.TooMany)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // sameOrigin odrzuca mutacje z innych stron, także z sąsiednich subdomen, przed którymi SameSite nie chroni.

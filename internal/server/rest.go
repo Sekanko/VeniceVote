@@ -71,7 +71,7 @@ func (h *rest) ListPolls(ctx context.Context, r api.ListPollsRequestObject) (api
 	default:
 		return nil, apperr.Invalid("Nieznany zakres listy.")
 	}
-	page, err := h.polls.List(ctx, me(ctx).Id, assigned, before)
+	page, err := h.polls.List(ctx, me(ctx).Id, assigned, r.Params.Active != nil && *r.Params.Active, before)
 	return api.ListPolls200JSONResponse(page), err
 }
 

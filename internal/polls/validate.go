@@ -17,6 +17,7 @@ const (
 	maxSpecial      = 10
 	maxParticipants = 100
 	maxSpecialShare = 99
+	maxUserID       = 64 // z zapasem: SekankoAuth nadaje UUID
 )
 
 // text przycina odstępy i pilnuje długości liczonej w znakach.
@@ -82,9 +83,15 @@ func normalize(in api.PollInput, template bool) (api.PollInput, error) {
 		return out, err
 	}
 
+	if len(in.Participants) > maxParticipants {
+		return out, apperr.Invalid(fmt.Sprintf("Najwyżej %d osób.", maxParticipants))
+	}
 	seen := map[string]bool{}
 	for _, p := range in.Participants {
-		if p.UserId == "" || seen[p.UserId] {
+		if p.UserId == "" || len(p.UserId) > maxUserID { // szablon zapisuje id bez szukania osoby w bazie
+			return out, apperr.Invalid("Nieprawidłowy identyfikator osoby.")
+		}
+		if seen[p.UserId] {
 			return out, apperr.Invalid("Ta sama osoba jest przypisana dwa razy.")
 		}
 		seen[p.UserId] = true
@@ -100,9 +107,6 @@ func normalize(in api.PollInput, template bool) (api.PollInput, error) {
 	}
 	if len(out.Participants) == 0 && !template {
 		return out, apperr.Invalid("Przypisz co najmniej jedną osobę.")
-	}
-	if len(out.Participants) > maxParticipants {
-		return out, apperr.Invalid(fmt.Sprintf("Najwyżej %d osób.", maxParticipants))
 	}
 	return out, nil
 }

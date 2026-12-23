@@ -505,6 +505,9 @@ type Id = string
 type ListPollsParams struct {
 	Scope ListPollsParamsScope `form:"scope" json:"scope"`
 
+	// Active Tylko ankiety, które czekają na głosy albo na koło
+	Active *bool `form:"active,omitempty" json:"active,omitempty"`
+
 	// Before Wartość `nextBefore` z poprzedniej strony
 	Before *string `form:"before,omitempty" json:"before,omitempty"`
 }
@@ -1018,6 +1021,19 @@ func (siw *ServerInterfaceWrapper) ListPolls(w http.ResponseWriter, r *http.Requ
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "active" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "active", r.URL.Query(), &params.Active, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "active"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "active", Err: err})
 		}
 		return
 	}

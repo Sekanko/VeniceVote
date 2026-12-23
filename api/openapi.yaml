@@ -102,6 +102,10 @@ paths:
           schema:
             type: string
             enum: [owned, assigned]
+        - name: active
+          in: query
+          description: Tylko ankiety, które czekają na głosy albo na koło
+          schema: { type: boolean }
         - name: before
           in: query
           description: Wartość `nextBefore` z poprzedniej strony

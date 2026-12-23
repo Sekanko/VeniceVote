@@ -25,6 +25,8 @@ const (
 	pageSize = 30
 	// afterAll jest większe od każdego UUID: początek listy.
 	afterAll = "~"
+	// maxPollsPerDay chroni wspólny dysk i pulpity osób, które ktoś przypisuje do ankiet.
+	maxPollsPerDay = 50
 
 	countdown    = 3 * time.Second
 	spinDuration = 9 * time.Second
@@ -181,13 +183,17 @@ func (s *Service) Load(ctx context.Context, id string) (api.Poll, error) {
 	return load(ctx, s.st.Queries, id)
 }
 
-func (s *Service) List(ctx context.Context, userID string, assigned bool, before string) (api.PollPage, error) {
+func (s *Service) List(ctx context.Context, userID string, assigned, active bool, before string) (api.PollPage, error) {
 	if before == "" {
 		before = afterAll
 	}
+	var activeOnly int64
+	if active {
+		activeOnly = 1
+	}
 	var rows []db.ListOwnedPollsRow
 	if assigned {
-		found, err := s.st.ListAssignedPolls(ctx, db.ListAssignedPollsParams{UserID: userID, Before: before, PageSize: pageSize + 1})
+		found, err := s.st.ListAssignedPolls(ctx, db.ListAssignedPollsParams{UserID: userID, Before: before, ActiveOnly: activeOnly, PageSize: pageSize + 1})
 		if err != nil {
 			return api.PollPage{}, err
 		}
@@ -196,7 +202,7 @@ func (s *Service) List(ctx context.Context, userID string, assigned bool, before
 		}
 	} else {
 		var err error
-		rows, err = s.st.ListOwnedPolls(ctx, db.ListOwnedPollsParams{UserID: userID, Before: before, PageSize: pageSize + 1})
+		rows, err = s.st.ListOwnedPolls(ctx, db.ListOwnedPollsParams{UserID: userID, Before: before, ActiveOnly: activeOnly, PageSize: pageSize + 1})
 		if err != nil {
 			return api.PollPage{}, err
 		}
@@ -229,7 +235,14 @@ func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (
 	id := newID()
 	var poll api.Poll
 	err = s.st.Tx(ctx, func(q *db.Queries) error {
-		err := q.InsertPoll(ctx, db.InsertPollParams{
+		n, err := q.CountPollsSince(ctx, db.CountPollsSinceParams{OwnerID: userID, Since: s.now().Add(-24 * time.Hour).UnixMilli()})
+		if err != nil {
+			return err
+		}
+		if n >= maxPollsPerDay {
+			return apperr.Conflict("too_many_polls", fmt.Sprintf("Możesz utworzyć najwyżej %d ankiet na dobę.", maxPollsPerDay))
+		}
+		err = q.InsertPoll(ctx, db.InsertPollParams{
 			ID: id, OwnerID: userID, Title: in.Title, VoteRule: toJSON(in.VoteRule), CreatedAt: s.now().UnixMilli(),
 		})
 		if err != nil {
@@ -350,10 +363,13 @@ func (s *Service) Update(ctx context.Context, userID, id string, in api.PollInpu
 
 func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs []string) (api.Poll, error) {
 	// Najpierw miejsce w pokoju: inaczej ostatni głos uruchomiłby koło, zanim głosujący tam dotrze.
-	if _, err := s.Get(ctx, user.Id, id); err != nil {
+	poll, err := s.Get(ctx, user.Id, id)
+	if err != nil {
 		return api.Poll{}, err
 	}
-	s.Room.Expect(id, user)
+	if MustVoteFirst(poll, user.Id) {
+		s.Room.Expect(id, user)
+	}
 	return s.change(ctx, user.Id, id, func(q *db.Queries, poll api.Poll) error {
 		me := participant(poll, user.Id)
 		switch {

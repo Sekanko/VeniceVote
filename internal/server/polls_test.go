@@ -241,6 +241,34 @@ func TestListsArePaged(t *testing.T) {
 	anna.must(422, "GET", "/api/polls?scope=x", nil, nil)
 }
 
+func TestActiveFilterAndDailyLimit(t *testing.T) {
+	a := newApp(t)
+	anna := a.login("anna")
+	open := anna.create(dinner("anna"))
+	for i := range 49 {
+		id := anna.create(dinner("anna")).Id
+		if i < 40 {
+			if _, err := a.st.DB.Exec("UPDATE polls SET status = 'cancelled' WHERE id = ?", id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, scope := range []string{"owned", "assigned"} {
+		var page api.PollPage
+		anna.must(200, "GET", "/api/polls?active=true&scope="+scope, nil, &page)
+		if len(page.Items) != 10 || page.Items[9].Id != open.Id {
+			t.Fatalf("%s: %d otwartych ankiet", scope, len(page.Items))
+		}
+	}
+	anna.must(409, "POST", "/api/polls", dinner("anna"), nil)
+}
+
+func TestOversizedPersonIDIsRefused(t *testing.T) {
+	a := newApp(t)
+	config := dinner(strings.Repeat("x", 200_000))
+	a.login("anna").must(422, "POST", "/api/templates", api.TemplateInput{Name: "x", Config: config}, nil)
+}
+
 func TestUserSearch(t *testing.T) {
 	a := newApp(t)
 	anna := a.login("anna")
