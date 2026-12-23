@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -40,6 +41,13 @@ func run() error {
 	}
 	defer st.Close()
 	if cfg.BackupDir != "" {
+		if err := os.MkdirAll(cfg.BackupDir, 0o700); err != nil {
+			return err
+		}
+		st.ErasedLog = filepath.Join(cfg.BackupDir, "usuniete-konta.jsonl")
+		if err := st.ReplayErasures(ctx); err != nil {
+			return err
+		}
 		backups := make(chan struct{})
 		go func() {
 			defer close(backups)

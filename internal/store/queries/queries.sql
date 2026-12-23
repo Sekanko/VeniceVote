@@ -5,11 +5,11 @@ ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name,
                                search_name  = excluded.search_name,
                                avatar_url   = excluded.avatar_url;
 
+-- name: UpdateUser :exec
+UPDATE users SET display_name = ?, search_name = ?, avatar_url = ? WHERE id = ?;
+
 -- name: InsertGhost :exec
 INSERT INTO users (id, display_name, search_name, ghost) VALUES (?, ?, '', 1);
-
--- name: GetUser :one
-SELECT * FROM users WHERE id = ?;
 
 -- name: SearchUsers :many
 SELECT * FROM users
@@ -46,6 +46,9 @@ DELETE FROM sessions WHERE expires_at <= ?;
 
 -- name: InsertPoll :exec
 INSERT INTO polls (id, owner_id, title, vote_rule, status, created_at) VALUES (?, ?, ?, ?, 'voting', ?);
+
+-- name: CountPollsSince :one
+SELECT count(*) FROM polls WHERE owner_id = ? AND created_at > sqlc.arg(since);
 
 -- name: UpdatePoll :exec
 UPDATE polls SET title = ?, vote_rule = ? WHERE id = ?;
@@ -97,6 +100,7 @@ FROM polls
 JOIN users ON users.id = polls.owner_id
 LEFT JOIN spins ON spins.poll_id = polls.id
 WHERE polls.owner_id = sqlc.arg(user_id) AND polls.id < sqlc.arg(before)
+  AND (CAST(sqlc.arg(active_only) AS INTEGER) = 0 OR polls.status IN ('voting', 'closed'))
 ORDER BY polls.id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -111,6 +115,7 @@ JOIN polls ON polls.id = me.poll_id
 JOIN users ON users.id = polls.owner_id
 LEFT JOIN spins ON spins.poll_id = polls.id
 WHERE me.user_id = sqlc.arg(user_id) AND polls.id < sqlc.arg(before)
+  AND (CAST(sqlc.arg(active_only) AS INTEGER) = 0 OR polls.status IN ('voting', 'closed'))
 ORDER BY polls.id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -139,7 +144,12 @@ INSERT INTO messages (id, poll_id, user_id, body, created_at) VALUES (?, ?, ?, ?
 -- name: ListMessages :many
 SELECT sqlc.embed(messages), sqlc.embed(users)
 FROM messages JOIN users ON users.id = messages.user_id
-WHERE poll_id = ? ORDER BY messages.id DESC LIMIT 500;
+WHERE poll_id = ? ORDER BY messages.id DESC LIMIT 300;
+
+-- name: TrimMessages :exec
+DELETE FROM messages WHERE messages.poll_id = sqlc.arg(poll_id) AND messages.id <= (
+    SELECT m.id FROM messages m WHERE m.poll_id = sqlc.arg(poll_id) ORDER BY m.id DESC LIMIT 1 OFFSET 300
+);
 
 -- name: InsertTemplate :exec
 INSERT INTO templates (id, owner_id, name, config, created_at) VALUES (?, ?, ?, ?, ?);

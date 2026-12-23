@@ -43,7 +43,7 @@ func TestTxRollsBackOnError(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := s.GetUser(t.Context(), "u"); err == nil {
+	if users, err := s.ListUsers(t.Context(), []string{"u"}); err != nil || len(users) != 0 {
 		t.Fatal("transakcja nie została cofnięta")
 	}
 }

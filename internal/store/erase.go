@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,14 @@ const ghostName = "Dawny gracz"
 // „Dawny gracz” (osobny w każdej ankiecie), żeby historia właściciela dalej zgadzała się z kołem.
 // Powtórzone powiadomienie (to samo jti) nic nie robi.
 func (s *Store) EraseUser(ctx context.Context, userID, jti string, now time.Time) ([]string, error) {
+	// Najpierw lista: jeśli zapis się nie uda, SekankoAuth ponowi powiadomienie, a dwa wpisy nie szkodzą.
+	if err := s.logErasure(erasure{UserID: userID, JTI: jti, At: now}); err != nil {
+		return nil, err
+	}
+	return s.erase(ctx, userID, jti, now)
+}
+
+func (s *Store) erase(ctx context.Context, userID, jti string, now time.Time) ([]string, error) {
 	var changed []string
 	err := s.Tx(ctx, func(q *db.Queries) error {
 		fresh, err := q.MarkEventProcessed(ctx, db.MarkEventProcessedParams{Jti: jti, ProcessedAt: now.UnixMilli()})
@@ -49,7 +58,14 @@ func (s *Store) EraseUser(ctx context.Context, userID, jti string, now time.Time
 		}
 		return q.DeleteUser(ctx, userID)
 	})
-	return changed, err
+	if err != nil {
+		return nil, err
+	}
+	// secure_delete zeruje dane w bazie, ale stare strony zostają w pliku WAL do jego skrócenia.
+	if _, err := s.DB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		slog.Warn("nie udało się skrócić WAL po usunięciu konta", "err", err)
+	}
+	return changed, nil
 }
 
 // forgetInTemplates wykreśla osobę z cudzych szablonów.

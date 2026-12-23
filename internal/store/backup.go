@@ -33,7 +33,8 @@ func (s *Store) KeepBackups(ctx context.Context, dir string, days int) {
 // Backup zapisuje spójną kopię bazy z dnia now, jeśli jej nie ma, i kasuje kopie starsze niż days dni.
 // Stare kopie znikają także wtedy, gdy nowa się nie uda: ten termin obiecuje polityka prywatności.
 func (s *Store) Backup(ctx context.Context, dir string, days int, now time.Time) error {
-	return errors.Join(s.writeBackup(ctx, dir, now), pruneBackups(dir, now.AddDate(0, 0, -days)))
+	oldest := now.AddDate(0, 0, -days)
+	return errors.Join(s.writeBackup(ctx, dir, now), pruneBackups(dir, oldest), s.pruneErasures(oldest.AddDate(0, 0, -1)))
 }
 
 func (s *Store) writeBackup(ctx context.Context, dir string, now time.Time) error {

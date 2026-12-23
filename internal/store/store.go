@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
@@ -23,6 +24,10 @@ var migrations embed.FS
 type Store struct {
 	*db.Queries
 	DB *sql.DB
+
+	// ErasedLog to plik z listą usuniętych kont, poza bazą; pusty = bez listy. Zobacz ReplayErasures.
+	ErasedLog string
+	erasedMu  sync.Mutex
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -30,7 +35,8 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, err
 	}
 	params := url.Values{
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)",
+			"secure_delete(1)"},
 		// Transakcja od razu bierze blokadę zapisu, więc to, co odczytała, nie zmieni się do jej końca.
 		"_txlock": {"immediate"},
 	}

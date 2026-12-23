@@ -16,7 +16,7 @@ make run
 
 Pierwsze polecenie to zastępczy serwer logowania z czterema gotowymi osobami (port 8090), drugie to
 backend (port 8082). Potem uruchom frontend. Prawdziwe SekankoAuth też zadziała: jego profil lokalny
-ma klienta `venicevote`, wystarczy podać swój `AUTH_ISSUER` przed `make run` zamiast wartości z `.env.dev`.
+ma klienta `venicevote`, więc wystarczy `AUTH_ISSUER=http://localhost:8080 make run`.
 
 | Polecenie       | Co robi                                                                    |
 | --------------- | -------------------------------------------------------------------------- |
@@ -86,4 +86,5 @@ docker run --rm -v venicevote_data:/data -v "$PWD/backups:/backups:ro" alpine sh
 docker compose -f compose.prod.yaml up -d
 ```
 
-Kopia może zawierać dane kont usuniętych po jej wykonaniu. Po odtworzeniu usuń te konta ponownie.
+Konta usunięte po wykonaniu kopii program usuwa ponownie przy starcie, na podstawie listy
+`backups/usuniete-konta.jsonl`. Nie kasuj jej i przenoś ją razem z kopiami.

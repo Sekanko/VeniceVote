@@ -11,6 +11,22 @@ import (
 	"strings"
 )
 
+const countPollsSince = `-- name: CountPollsSince :one
+SELECT count(*) FROM polls WHERE owner_id = ? AND created_at > ?2
+`
+
+type CountPollsSinceParams struct {
+	OwnerID string
+	Since   int64
+}
+
+func (q *Queries) CountPollsSince(ctx context.Context, arg CountPollsSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPollsSince, arg.OwnerID, arg.Since)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countTemplates = `-- name: CountTemplates :one
 SELECT count(*) FROM templates WHERE owner_id = ?
 `
@@ -195,23 +211,6 @@ func (q *Queries) GetTemplate(ctx context.Context, arg GetTemplateParams) (Templ
 		&i.Name,
 		&i.Config,
 		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getUser = `-- name: GetUser :one
-SELECT id, display_name, search_name, avatar_url, ghost FROM users WHERE id = ?
-`
-
-func (q *Queries) GetUser(ctx context.Context, id string) (User, error) {
-	row := q.db.QueryRowContext(ctx, getUser, id)
-	var i User
-	err := row.Scan(
-		&i.ID,
-		&i.DisplayName,
-		&i.SearchName,
-		&i.AvatarUrl,
-		&i.Ghost,
 	)
 	return i, err
 }
@@ -425,14 +424,16 @@ JOIN polls ON polls.id = me.poll_id
 JOIN users ON users.id = polls.owner_id
 LEFT JOIN spins ON spins.poll_id = polls.id
 WHERE me.user_id = ?1 AND polls.id < ?2
+  AND (CAST(?3 AS INTEGER) = 0 OR polls.status IN ('voting', 'closed'))
 ORDER BY polls.id DESC
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListAssignedPollsParams struct {
-	UserID   string
-	Before   string
-	PageSize int64
+	UserID     string
+	Before     string
+	ActiveOnly int64
+	PageSize   int64
 }
 
 type ListAssignedPollsRow struct {
@@ -447,7 +448,12 @@ type ListAssignedPollsRow struct {
 }
 
 func (q *Queries) ListAssignedPolls(ctx context.Context, arg ListAssignedPollsParams) ([]ListAssignedPollsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAssignedPolls, arg.UserID, arg.Before, arg.PageSize)
+	rows, err := q.db.QueryContext(ctx, listAssignedPolls,
+		arg.UserID,
+		arg.Before,
+		arg.ActiveOnly,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +523,7 @@ func (q *Queries) ListChoices(ctx context.Context, pollID string) ([]VoteChoice,
 const listMessages = `-- name: ListMessages :many
 SELECT messages.id, messages.poll_id, messages.user_id, messages.body, messages.created_at, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
 FROM messages JOIN users ON users.id = messages.user_id
-WHERE poll_id = ? ORDER BY messages.id DESC LIMIT 500
+WHERE poll_id = ? ORDER BY messages.id DESC LIMIT 300
 `
 
 type ListMessagesRow struct {
@@ -630,14 +636,16 @@ FROM polls
 JOIN users ON users.id = polls.owner_id
 LEFT JOIN spins ON spins.poll_id = polls.id
 WHERE polls.owner_id = ?1 AND polls.id < ?2
+  AND (CAST(?3 AS INTEGER) = 0 OR polls.status IN ('voting', 'closed'))
 ORDER BY polls.id DESC
-LIMIT ?3
+LIMIT ?4
 `
 
 type ListOwnedPollsParams struct {
-	UserID   string
-	Before   string
-	PageSize int64
+	UserID     string
+	Before     string
+	ActiveOnly int64
+	PageSize   int64
 }
 
 type ListOwnedPollsRow struct {
@@ -652,7 +660,12 @@ type ListOwnedPollsRow struct {
 }
 
 func (q *Queries) ListOwnedPolls(ctx context.Context, arg ListOwnedPollsParams) ([]ListOwnedPollsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listOwnedPolls, arg.UserID, arg.Before, arg.PageSize)
+	rows, err := q.db.QueryContext(ctx, listOwnedPolls,
+		arg.UserID,
+		arg.Before,
+		arg.ActiveOnly,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1027,6 +1040,17 @@ func (q *Queries) SetTemplateConfig(ctx context.Context, arg SetTemplateConfigPa
 	return err
 }
 
+const trimMessages = `-- name: TrimMessages :exec
+DELETE FROM messages WHERE messages.poll_id = ?1 AND messages.id <= (
+    SELECT m.id FROM messages m WHERE m.poll_id = ?1 ORDER BY m.id DESC LIMIT 1 OFFSET 300
+)
+`
+
+func (q *Queries) TrimMessages(ctx context.Context, pollID string) error {
+	_, err := q.db.ExecContext(ctx, trimMessages, pollID)
+	return err
+}
+
 const updatePoll = `-- name: UpdatePoll :exec
 UPDATE polls SET title = ?, vote_rule = ? WHERE id = ?
 `
@@ -1064,6 +1088,27 @@ func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updateUser = `-- name: UpdateUser :exec
+UPDATE users SET display_name = ?, search_name = ?, avatar_url = ? WHERE id = ?
+`
+
+type UpdateUserParams struct {
+	DisplayName string
+	SearchName  string
+	AvatarUrl   string
+	ID          string
+}
+
+func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
+	_, err := q.db.ExecContext(ctx, updateUser,
+		arg.DisplayName,
+		arg.SearchName,
+		arg.AvatarUrl,
+		arg.ID,
+	)
+	return err
 }
 
 const upsertUser = `-- name: UpsertUser :exec
