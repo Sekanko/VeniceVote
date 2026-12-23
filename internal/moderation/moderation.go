@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sekanko/VeniceVote/internal/api"
 	"github.com/Sekanko/VeniceVote/internal/apperr"
+	"github.com/Sekanko/VeniceVote/internal/limit"
 	outbox "github.com/Sekanko/VeniceVote/internal/mail"
 	"github.com/Sekanko/VeniceVote/internal/store"
 	"github.com/Sekanko/VeniceVote/internal/store/db"
@@ -23,8 +24,11 @@ import (
 
 const (
 	// Retention: tyle trzymamy rozpatrzone zgłoszenia. Tę liczbę podaje strona „Prywatność”.
-	Retention = 12 // miesięcy
-	maxOpen   = 500
+	Retention = 12  // miesięcy
+	maxOpen   = 500 // lista administratora (ListReports) musi zmieścić wszystkie
+
+	// alertsAtOnce: tyle powiadomień dostaje od razu administrator, potem najwyżej jedno na 6 minut.
+	alertsAtOnce = 10
 )
 
 // Room to otwarte pokoje, w których treść trzeba usunąć także z ekranu.
@@ -38,10 +42,17 @@ type Service struct {
 	room      Room
 	mail      *outbox.Outbox
 	publicURL string
+
+	// confirmations pilnuje, żeby formularz nie zasypał cudzej skrzynki, a allConfirmations, żeby nie zablokował poczty.
+	confirmations, allConfirmations, alerts *limit.PerUser
 }
 
 func New(st *store.Store, room Room, mail *outbox.Outbox, publicURL string) *Service {
-	return &Service{st: st, room: room, mail: mail, publicURL: publicURL}
+	return &Service{
+		st: st, room: room, mail: mail, publicURL: publicURL,
+		confirmations: limit.New(5.0/(24*3600), 5), allConfirmations: limit.New(20.0/3600, 20),
+		alerts: limit.New(10.0/3600, alertsAtOnce),
+	}
 }
 
 var categories = map[api.ReportCategory]string{
@@ -84,6 +95,10 @@ func (s *Service) Submit(ctx context.Context, in api.ReportInput) (int64, error)
 		}
 	}
 
+	// Regulamin obiecuje potwierdzenie każdemu, kto poda adres, więc bez możliwości wysłania go nie przyjmujemy adresu.
+	if email != "" && (!s.confirmations.Allow(mailbox(email)) || !s.allConfirmations.Allow("")) {
+		return 0, errNoConfirmation
+	}
 	var number int64
 	err := s.st.Tx(ctx, func(q *db.Queries) error {
 		open, err := q.CountOpenReports(ctx)
@@ -107,9 +122,12 @@ func (s *Service) Submit(ctx context.Context, in api.ReportInput) (int64, error)
 		if err != nil {
 			return err
 		}
-		err = s.mail.Add(ctx, q, s.mail.Contact(), fmt.Sprintf("VeniceVote: zgłoszenie nr %d (%s)", number, categories[in.Category]),
-			fmt.Sprintf("Nowe zgłoszenie treści czeka na decyzję:\n%s/reports\n\n"+
-				"Od chwili otrzymania zgłoszenia oczywiście nielegalną treść trzeba usunąć niezwłocznie.\n", s.publicURL))
+		if s.alerts.Allow("") {
+			err = s.mail.Add(ctx, q, s.mail.Contact(), fmt.Sprintf("VeniceVote: zgłoszenie nr %d (%s)", number, categories[in.Category]),
+				fmt.Sprintf("Nowe zgłoszenie treści czeka na decyzję:\n%s/reports\n\n"+
+					"Od chwili otrzymania zgłoszenia oczywiście nielegalną treść trzeba usunąć niezwłocznie.\n\n"+
+					"Gdy zgłoszeń przychodzi bardzo dużo, o części nie piszemy osobno. Wszystkie są na liście.\n", s.publicURL))
+		}
 		if err != nil || email == "" {
 			return err
 		}
@@ -122,6 +140,16 @@ func (s *Service) Submit(ctx context.Context, in api.ReportInput) (int64, error)
 		s.mail.Wake()
 	}
 	return number, err
+}
+
+var errNoConfirmation = &apperr.Error{Status: 429, Code: "too_many_confirmations",
+	Message: "Nie możemy teraz wysłać kolejnego potwierdzenia. Usuń adres e-mail i wyślij zgłoszenie bez niego."}
+
+// mailbox to skrzynka, do której trafia adres: wielkość liter i dopisek po „+” zwykle nic nie zmieniają.
+func mailbox(email string) string {
+	name, domain, _ := strings.Cut(strings.ToLower(email), "@")
+	name, _, _ = strings.Cut(name, "+")
+	return name + "@" + domain
 }
 
 // snapshot kopiuje zgłoszoną treść. Pusta kopia oznacza, że treści już nie ma.
@@ -151,6 +179,7 @@ func snapshot(ctx context.Context, q *db.Queries, pollID, messageID string) (con
 	return strings.Join(lines, "\n"), sql.NullString{String: poll.Poll.OwnerID, Valid: true}, err
 }
 
+// List zwraca zgłoszenia, najdłużej czekające na górze. Mieszczą się tu wszystkie otwarte, bo jest ich najwyżej maxOpen.
 func (s *Service) List(ctx context.Context) ([]api.Report, error) {
 	rows, err := s.st.ListReports(ctx)
 	reports := make([]api.Report, 0, len(rows))

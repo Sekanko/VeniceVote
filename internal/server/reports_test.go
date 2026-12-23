@@ -35,7 +35,7 @@ func newMailbox(t *testing.T) *mailbox {
 	}
 	t.Cleanup(func() { listener.Close() })
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	box := &mailbox{port: port, letters: make(chan letter, 20)}
+	box := &mailbox{port: port, letters: make(chan letter, 100)}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -188,7 +188,7 @@ func TestReportedPollIsRemoved(t *testing.T) {
 	}
 	var reports []api.Report
 	doge.call("GET", "/api/reports", nil, &reports)
-	if len(reports) != 2 || !strings.HasPrefix(reports[1].Content, poll.Title+"\n• ") {
+	if len(reports) != 2 || !strings.HasPrefix(reports[0].Content, poll.Title+"\n• ") {
 		t.Fatalf("kopia ankiety: %+v", reports)
 	}
 	doge.call("POST", "/api/reports/1/decision", map[string]string{"decision": "upheld", "statement": "Treść zabroniona."}, nil)
@@ -257,6 +257,89 @@ func TestReportValidation(t *testing.T) {
 		if status := a.reportFrom("10.0.0.1", report("nie-ma-takiej", "", "")); status != want {
 			t.Errorf("zgłoszenie %d z tego samego adresu: status %d", i+1, status)
 		}
+	}
+}
+
+// Jedna osoba z IPv6 ma miliardy adresów, więc limit na pojedynczy adres nic by nie dał.
+func TestReportsFromOneNetworkShareTheLimit(t *testing.T) {
+	a := newApp(t)
+	accepted := func(ip string, tries int) (n int) {
+		for i := range tries {
+			if a.reportFrom(fmt.Sprintf(ip, i), report("nie-ma-takiej", "", "")) == 201 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := accepted("2001:db8:1:1::%x", 30); n != 5 {
+		t.Errorf("z jednej sieci /64 przyjęto %d zgłoszeń", n)
+	}
+	if n := accepted("2001:db8:2:%x::1", 60); n != 20 {
+		t.Errorf("z jednej puli /48 przyjęto %d zgłoszeń", n)
+	}
+	if n := accepted("::ffff:10.0.0.%d", 3); n != 3 {
+		t.Errorf("trzy adresy IPv4 zapisane jako IPv6: przyjęto %d", n)
+	}
+	if n := accepted("2001:db8:3:%x::1", 1); n != 1 {
+		t.Error("inna sieć też jest zablokowana")
+	}
+}
+
+func TestReportsDoNotFloodMailboxes(t *testing.T) {
+	a := newApp(t)
+	send := func(i int, email string) int {
+		return a.reportFrom(fmt.Sprintf("10.1.%d.%d", i/250, i%250), report("nie-ma-takiej", "", email))
+	}
+	for i := range 8 {
+		want := 201
+		if i >= 5 {
+			want = 429
+		}
+		if status := send(i, fmt.Sprintf("Ofiara+%d@example.pl", i)); status != want {
+			t.Errorf("zgłoszenie %d na tę samą skrzynkę: status %d", i+1, status)
+		}
+	}
+	if status := send(8, ""); status != 201 {
+		t.Errorf("bez adresu e-mail: status %d", status)
+	}
+	accepted := 0
+	for i := range 30 {
+		if send(10+i, fmt.Sprintf("osoba%d@example.pl", i)) == 201 {
+			accepted++
+		}
+	}
+	if accepted != 15 { // 20 potwierdzeń łącznie, 5 poszło wyżej
+		t.Errorf("przyjęto %d adresów", accepted)
+	}
+	got := map[string]int{}
+	for range 30 {
+		got[a.mails.next(t).to]++
+	}
+	select {
+	case extra := <-a.mails.letters:
+		t.Errorf("nadmiarowy list: %+v", extra)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if got["<kontakt@example.pl>"] != 10 {
+		t.Errorf("listy do administratora: %d", got["<kontakt@example.pl>"])
+	}
+}
+
+func TestOldestOpenReportStaysOnTop(t *testing.T) {
+	a := newApp(t)
+	doge := a.login("doge")
+	if status := a.reportFrom("10.0.0.1", report("pierwsze", "", "")); status != 201 {
+		t.Fatal(status)
+	}
+	for range 499 {
+		if _, err := a.st.InsertReport(t.Context(), db.InsertReportParams{Category: "spam", Reason: "zalew", Location: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reports []api.Report
+	doge.must(200, "GET", "/api/reports", nil, &reports)
+	if len(reports) != 500 || reports[0].Number != 1 {
+		t.Errorf("widać %d zgłoszeń, na górze nr %d", len(reports), reports[0].Number)
 	}
 }
 

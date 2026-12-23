@@ -290,7 +290,9 @@ SELECT * FROM reports WHERE number = ?;
 -- name: ListReports :many
 SELECT sqlc.embed(reports), users.display_name AS author_name
 FROM reports LEFT JOIN users ON users.id = reports.author_id
-ORDER BY reports.decided_at IS NOT NULL, reports.number DESC LIMIT 250;
+ORDER BY reports.decided_at IS NOT NULL,
+         CASE WHEN reports.decided_at IS NULL THEN reports.number ELSE -reports.number END
+LIMIT 600;
 
 -- name: DecideReport :exec
 UPDATE reports SET decision = ?, statement = ?, decided_at = ?, removed = ? WHERE number = ?;

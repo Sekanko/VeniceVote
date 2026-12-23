@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -78,16 +79,33 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	return headers(sameOrigin(mux)), nil
 }
 
-// limitReports: pięć zgłoszeń od razu, potem jedno na 10 minut z tego samego adresu IP. Każde może wysłać e-mail.
+// limitReports: pięć zgłoszeń od razu, potem jedno na 10 minut z tego samego łącza. Każde może wysłać e-mail.
+// Kto ma większą pulę adresów IPv6, trafia dodatkowo na wspólny limit całej puli.
 func limitReports(next http.Handler) http.Handler {
-	reports := limit.New(1.0/600, 5)
+	reports, pools := limit.New(1.0/600, 5), limit.New(1.0/120, 20)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !reports.Allow(clientIP(r)) {
+		link, pool := network(clientIP(r))
+		if !reports.Allow(link) || (pool != "" && !pools.Allow(pool)) {
 			apperr.Write(w, &apperr.Error{Status: http.StatusTooManyRequests, Code: "too_many_requests", Message: "Zbyt wiele zgłoszeń naraz. Spróbuj za 10 minut albo napisz e-mail."})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// network zwraca łącze, z którego przyszło żądanie. W IPv6 to cała sieć /64, bo tyle adresów dostaje jeden dom
+// albo serwer; pool to sieć /48, największa, jaką zwykle dostaje jeden klient.
+func network(ip string) (link, pool string) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip, ""
+	}
+	if addr = addr.Unmap(); addr.Is4() {
+		return addr.String(), ""
+	}
+	home, _ := addr.Prefix(64)
+	wide, _ := addr.Prefix(48)
+	return home.String(), wide.String()
 }
 
 // clientIP: ostatni wpis dopisuje nasze Caddy, wcześniejsze mógł podać sam klient.

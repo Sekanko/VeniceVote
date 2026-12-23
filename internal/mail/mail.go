@@ -56,8 +56,12 @@ func (o *Outbox) Wake() {
 
 func (o *Outbox) Run(ctx context.Context) {
 	for {
-		if err := o.flush(ctx); err != nil && ctx.Err() == nil {
+		more, err := o.flush(ctx)
+		if err != nil && ctx.Err() == nil {
 			slog.Error("wysyłanie e-maili", "err", err)
+		}
+		if more && err == nil {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -68,14 +72,15 @@ func (o *Outbox) Run(ctx context.Context) {
 	}
 }
 
-func (o *Outbox) flush(ctx context.Context) error {
+// flush wysyła jedną porcję. more mówi, że w kolejce mogą czekać następne.
+func (o *Outbox) flush(ctx context.Context) (more bool, err error) {
 	due, err := o.st.ListDueMails(ctx, time.Now().UnixMilli())
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, m := range due {
 		if ctx.Err() != nil {
-			return nil
+			return false, nil
 		}
 		problem := o.send(ctx, m)
 		if problem != nil && m.Attempts+1 < maxAttempts {
@@ -89,10 +94,10 @@ func (o *Outbox) flush(ctx context.Context) error {
 			err = o.st.DeleteMail(ctx, m.ID)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return len(due) > 0, nil
 }
 
 func (o *Outbox) send(ctx context.Context, m db.Mail) error {

@@ -1469,7 +1469,9 @@ func (q *Queries) ListRemovals(ctx context.Context, authorID sql.NullString) ([]
 const listReports = `-- name: ListReports :many
 SELECT reports.number, reports.category, reports.reason, reports.location, reports.poll_id, reports.message_id, reports.content, reports.author_id, reports.name, reports.email, reports.created_at, reports.decision, reports.statement, reports.decided_at, reports.removed, reports.dismissed_at, users.display_name AS author_name
 FROM reports LEFT JOIN users ON users.id = reports.author_id
-ORDER BY reports.decided_at IS NOT NULL, reports.number DESC LIMIT 250
+ORDER BY reports.decided_at IS NOT NULL,
+         CASE WHEN reports.decided_at IS NULL THEN reports.number ELSE -reports.number END
+LIMIT 600
 `
 
 type ListReportsRow struct {

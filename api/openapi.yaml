@@ -95,7 +95,7 @@ paths:
     get:
       operationId: listReports
       tags: [reports]
-      description: Dla administratora. Najpierw nierozpatrzone, potem ostatnie decyzje.
+      description: Dla administratora. Najpierw nierozpatrzone, od najstarszego, potem ostatnie decyzje.
       responses:
         "200":
           description: Zgłoszenia

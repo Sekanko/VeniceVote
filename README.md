@@ -84,6 +84,10 @@ Regulamin obiecuje usuwanie nielegalnych treści po zgłoszeniu, więc ta częś
 - **`CONTACT_EMAIL`** to punkt kontaktowy. Przychodzą tam powiadomienia o zgłoszeniach i odwołania,
   więc czytaj tę skrzynkę. Adres zmień też we frontendzie, w `src/app/core/contact.ts`.
 
+Formularz jest otwarty dla wszystkich, więc ma limity: 5 zgłoszeń naraz z jednego łącza, 5 potwierdzeń dziennie
+na jedną skrzynkę i 20 na godzinę łącznie. Przy zalewie zgłoszeń powiadomienia na `CONTACT_EMAIL` przychodzą
+najwyżej 10 razy na godzinę, więc zajrzyj wtedy na listę.
+
 Rozpatrzone zgłoszenia program kasuje po 12 miesiącach. Gdy zmienisz ten okres, listę zapisywanych
 danych albo zasady, popraw też stronę „Prywatność” lub „Regulamin” i podnieś `sekanko.terms.version`
 w SekankoAuth, żeby użytkownicy zaakceptowali nową wersję.
