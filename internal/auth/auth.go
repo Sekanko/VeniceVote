@@ -11,8 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -45,8 +46,7 @@ type Service struct {
 	http    *http.Client
 	flights singleflight.Group
 
-	mu       sync.Mutex
-	provider *provider
+	provider atomic.Pointer[provider]
 
 	// OnErased dostaje id ankiet zmienionych przez usunięcie konta.
 	OnErased func(pollIDs []string)
@@ -72,11 +72,17 @@ type provider struct {
 
 // connect pobiera konfigurację SekankoAuth przy pierwszym użyciu, więc nasz start od niego nie zależy.
 func (s *Service) connect(ctx context.Context) (*provider, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.provider != nil {
-		return s.provider, nil
+	if p := s.provider.Load(); p != nil {
+		return p, nil
 	}
+	p, err, _ := s.flights.Do("discovery", func() (any, error) { return s.discover(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	return p.(*provider), nil
+}
+
+func (s *Service) discover(ctx context.Context) (*provider, error) {
 	// Klient z kontekstu służy potem także do pobierania kluczy, dlatego kontekst nie może wygasnąć.
 	p, err := oidc.NewProvider(oidc.ClientContext(context.WithoutCancel(ctx), s.http), s.cfg.Issuer)
 	if err != nil {
@@ -90,7 +96,7 @@ func (s *Service) connect(ctx context.Context) (*provider, error) {
 	}
 	endpoint := p.Endpoint()
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader // client_secret_basic
-	s.provider = &provider{
+	found := &provider{
 		Provider:      p,
 		endSessionURL: extra.EndSession,
 		oauth: oauth2.Config{
@@ -101,8 +107,13 @@ func (s *Service) connect(ctx context.Context) (*provider, error) {
 			Scopes:       []string{oidc.ScopeOpenID, "profile"},
 		},
 	}
-	return s.provider, nil
+	s.provider.Store(found)
+	return found, nil
 }
+
+// refusals: konto zablokowane lub wylogowane oraz klient wyłączony w SekankoAuth. Inne błędy to awaria,
+// która nikogo nie wylogowuje.
+var refusals = []string{"invalid_grant", "unauthorized_client"}
 
 type profile struct {
 	Subject           string `json:"sub"`
@@ -123,7 +134,7 @@ func (p profile) row() db.UpsertUserParams {
 	return db.UpsertUserParams{
 		ID:          p.Subject,
 		DisplayName: name,
-		SearchName:  strings.ToLower(strings.Join([]string{name, p.PreferredUsername}, " ")),
+		SearchName:  strings.ToLower(name), // tylko to, co i tak widać: nazwa użytkownika bywa loginem
 		AvatarUrl:   safeAvatar(p.Picture),
 	}
 }
@@ -224,7 +235,7 @@ func (s *Service) refresh(ctx context.Context, hash []byte) error {
 	}
 	token, err := p.oauth.TokenSource(oidc.ClientContext(ctx, s.http), &oauth2.Token{RefreshToken: string(refreshToken)}).Token()
 	var refused *oauth2.RetrieveError
-	if errors.As(err, &refused) && refused.ErrorCode == "invalid_grant" {
+	if errors.As(err, &refused) && slices.Contains(refusals, refused.ErrorCode) {
 		return s.end(ctx, hash)
 	}
 	if err != nil {
@@ -247,10 +258,17 @@ func (s *Service) refresh(ctx context.Context, hash []byte) error {
 	// Nazwa i awatar są miłym dodatkiem; ich brak nie może nikogo wylogować.
 	if fresh, err := s.loadProfile(ctx, p, token, row.User.ID); err != nil {
 		slog.Warn("nie udało się odświeżyć profilu", "err", err)
-	} else if err := s.st.UpsertUser(ctx, fresh.row()); err != nil {
+	} else if err := s.updateProfile(ctx, fresh.row()); err != nil {
 		slog.Warn("nie udało się zapisać profilu", "err", err)
 	}
 	return nil
+}
+
+// updateProfile nie wstawia brakującego wiersza: konto mogło zostać usunięte w trakcie odświeżania.
+func (s *Service) updateProfile(ctx context.Context, p db.UpsertUserParams) error {
+	return s.st.UpdateUser(ctx, db.UpdateUserParams{
+		DisplayName: p.DisplayName, SearchName: p.SearchName, AvatarUrl: p.AvatarUrl, ID: p.ID,
+	})
 }
 
 func (s *Service) end(ctx context.Context, hash []byte) error {

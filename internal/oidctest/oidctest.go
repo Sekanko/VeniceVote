@@ -60,6 +60,9 @@ func (s *Server) Block(userID string) { s.mu.Lock(); s.blocked[userID] = true; s
 // SetDown udaje awarię całego serwera.
 func (s *Server) SetDown(down bool) { s.mu.Lock(); s.down = down; s.mu.Unlock() }
 
+// Hang wstrzymuje odpowiedzi do wywołania zwróconej funkcji.
+func (s *Server) Hang() (release func()) { s.mu.Lock(); return s.mu.Unlock }
+
 // Refreshes zwraca liczbę udanych odświeżeń.
 func (s *Server) Refreshes() int { s.mu.Lock(); defer s.mu.Unlock(); return s.refreshN }
 
