@@ -1,0 +1,31 @@
+# Produkcja: docker compose -f compose.prod.yaml up -d --build
+# Port jest dostępny tylko na 127.0.0.1; z internetu ruch wpuszcza wspólne Caddy (../Caddyfile).
+name: venicevote
+
+services:
+  app:
+    build: .
+    image: venicevote
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      BACKUP_DIR: /backups
+      GOMEMLIMIT: 64MiB
+    ports:
+      - "127.0.0.1:${VENICEVOTE_PORT:-8082}:8082"
+    volumes:
+      - data:/data
+      - ./backups:/backups
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 96m
+    pids_limit: 128
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  data:

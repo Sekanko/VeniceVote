@@ -1,0 +1,7 @@
+.git
+.github
+.env*
+.omc
+data
+backups
+bin
