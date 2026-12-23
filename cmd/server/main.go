@@ -39,6 +39,14 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	if cfg.BackupDir != "" {
+		backups := make(chan struct{})
+		go func() {
+			defer close(backups)
+			st.KeepBackups(ctx, cfg.BackupDir, cfg.BackupDays)
+		}()
+		defer func() { stop(); <-backups }() // baza zamyka się dopiero po przerwaniu kopii
+	}
 
 	handler, err := server.New(ctx, cfg, st)
 	if err != nil {
