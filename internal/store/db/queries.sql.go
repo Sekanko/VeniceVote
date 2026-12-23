@@ -966,7 +966,7 @@ func (q *Queries) RenewSession(ctx context.Context, arg RenewSessionParams) erro
 const searchUsers = `-- name: SearchUsers :many
 SELECT id, display_name, search_name, avatar_url, ghost FROM users
 WHERE ghost = 0 AND instr(search_name, ?1) > 0
-ORDER BY instr(search_name, sqlc.arg(term)), search_name
+ORDER BY search_name
 LIMIT 10
 `
 

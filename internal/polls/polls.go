@@ -1,0 +1,490 @@
+// Package polls to zasady ankiet: kto co widzi, kiedy wolno głosować i kiedy powstaje wynik.
+package polls
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	mathrand "math/rand/v2"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Sekanko/VeniceVote/internal/api"
+	"github.com/Sekanko/VeniceVote/internal/apperr"
+	"github.com/Sekanko/VeniceVote/internal/store"
+	"github.com/Sekanko/VeniceVote/internal/store/db"
+	"github.com/Sekanko/VeniceVote/internal/wheel"
+)
+
+const (
+	pageSize = 30
+	// afterAll jest większe od każdego UUID: początek listy.
+	afterAll = "~"
+
+	countdown    = 3 * time.Second
+	spinDuration = 9 * time.Second
+	spinTurns    = 7
+)
+
+// Room to pokoje na żywo. Ankiety mówią im tylko, że coś się zmieniło.
+type Room interface {
+	// Expect zapowiada osobę, która właśnie głosuje i zaraz wejdzie do pokoju.
+	Expect(pollID string, user api.User)
+	Changed(pollID string)
+}
+
+type Service struct {
+	st   *store.Store
+	now  func() time.Time
+	Room Room
+}
+
+func New(st *store.Store) *Service {
+	return &Service{st: st, now: time.Now}
+}
+
+func newID() string { return uuid.Must(uuid.NewV7()).String() }
+
+func User(u db.User) api.User {
+	user := api.User{Id: u.ID, Name: u.DisplayName}
+	if u.AvatarUrl != "" {
+		user.AvatarUrl = &u.AvatarUrl
+	}
+	return user
+}
+
+// load czyta całą ankietę, ze wszystkimi głosami. Przed wysłaniem komukolwiek użyj View.
+func load(ctx context.Context, q *db.Queries, id string) (api.Poll, error) {
+	var poll api.Poll
+	row, err := q.GetPoll(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return poll, apperr.NotFound
+	}
+	if err != nil {
+		return poll, err
+	}
+	poll = api.Poll{
+		Id: row.Poll.ID, Title: row.Poll.Title, Status: api.PollStatus(row.Poll.Status),
+		Owner: User(row.User), CreatedAt: row.Poll.CreatedAt,
+		Options: []api.PollOption{}, Participants: []api.Participant{},
+	}
+	if err := json.Unmarshal([]byte(row.Poll.VoteRule), &poll.VoteRule); err != nil {
+		return poll, err
+	}
+
+	options, err := q.ListOptions(ctx, id)
+	if err != nil {
+		return poll, err
+	}
+	for _, o := range options {
+		option := api.PollOption{Id: o.ID, Label: o.Label, Kind: api.OptionKind(o.Kind)}
+		if option.Kind == api.Special {
+			percent := int(o.Percent)
+			option.Percent = &percent
+		}
+		poll.Options = append(poll.Options, option)
+	}
+
+	choices, err := q.ListChoices(ctx, id)
+	if err != nil {
+		return poll, err
+	}
+	votes := map[string][]string{}
+	for _, c := range choices {
+		votes[c.UserID] = append(votes[c.UserID], c.OptionID)
+	}
+	participants, err := q.ListParticipants(ctx, id)
+	if err != nil {
+		return poll, err
+	}
+	for _, p := range participants {
+		participant := api.Participant{User: User(p.User), HasVoted: p.PollParticipant.VotedAt.Valid}
+		if p.PollParticipant.VoteRule.Valid {
+			participant.VoteRule = new(api.VoteRule)
+			if err := json.Unmarshal([]byte(p.PollParticipant.VoteRule.String), participant.VoteRule); err != nil {
+				return poll, err
+			}
+		}
+		if participant.HasVoted {
+			ids := votes[p.User.ID]
+			participant.OptionIds = &ids
+		}
+		poll.Participants = append(poll.Participants, participant)
+	}
+
+	spin, err := q.GetSpin(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return poll, nil
+	}
+	if err != nil {
+		return poll, err
+	}
+	poll.Spin = &api.Spin{
+		WinnerOptionId: spin.WinnerOptionID, TargetAngle: spin.TargetAngle, StartAt: spin.StartAt, DurationMs: spin.DurationMs,
+	}
+	return poll, json.Unmarshal([]byte(spin.Slices), &poll.Spin.Slices)
+}
+
+func participant(poll api.Poll, userID string) *api.Participant {
+	i := slices.IndexFunc(poll.Participants, func(p api.Participant) bool { return p.User.Id == userID })
+	if i < 0 {
+		return nil
+	}
+	return &poll.Participants[i]
+}
+
+// MustVoteFirst: osoba przypisana, która jeszcze może zagłosować, nie zobaczy cudzych głosów ani pokoju.
+func MustVoteFirst(poll api.Poll, userID string) bool {
+	me := participant(poll, userID)
+	return poll.Status == api.Voting && me != nil && !me.HasVoted
+}
+
+// View to ankieta oczami konkretnej osoby.
+func View(poll api.Poll, userID string) api.Poll {
+	if !MustVoteFirst(poll, userID) {
+		return poll
+	}
+	poll.Participants = slices.Clone(poll.Participants)
+	for i := range poll.Participants {
+		poll.Participants[i].OptionIds = nil
+	}
+	return poll
+}
+
+// Get zwraca pełną ankietę komuś, kto ma do niej dostęp. Dla obcych ankieta nie istnieje.
+func (s *Service) Get(ctx context.Context, userID, id string) (api.Poll, error) {
+	return get(ctx, s.st.Queries, userID, id)
+}
+
+func get(ctx context.Context, q *db.Queries, userID, id string) (api.Poll, error) {
+	poll, err := load(ctx, q, id)
+	if err != nil {
+		return poll, err
+	}
+	if poll.Owner.Id != userID && participant(poll, userID) == nil {
+		return api.Poll{}, apperr.NotFound
+	}
+	return poll, nil
+}
+
+// Load czyta ankietę bez sprawdzania dostępu; dla pokoju, który sprawdził go przy wejściu.
+func (s *Service) Load(ctx context.Context, id string) (api.Poll, error) {
+	return load(ctx, s.st.Queries, id)
+}
+
+func (s *Service) List(ctx context.Context, userID string, assigned bool, before string) (api.PollPage, error) {
+	if before == "" {
+		before = afterAll
+	}
+	var rows []db.ListOwnedPollsRow
+	if assigned {
+		found, err := s.st.ListAssignedPolls(ctx, db.ListAssignedPollsParams{UserID: userID, Before: before, PageSize: pageSize + 1})
+		if err != nil {
+			return api.PollPage{}, err
+		}
+		for _, row := range found {
+			rows = append(rows, db.ListOwnedPollsRow(row))
+		}
+	} else {
+		var err error
+		rows, err = s.st.ListOwnedPolls(ctx, db.ListOwnedPollsParams{UserID: userID, Before: before, PageSize: pageSize + 1})
+		if err != nil {
+			return api.PollPage{}, err
+		}
+	}
+
+	page := api.PollPage{Items: []api.PollSummary{}}
+	if len(rows) > pageSize {
+		rows = rows[:pageSize]
+		page.NextBefore = &rows[pageSize-1].Poll.ID
+	}
+	for _, row := range rows {
+		item := api.PollSummary{
+			Id: row.Poll.ID, Title: row.Poll.Title, Status: api.PollStatus(row.Poll.Status), Owner: User(row.User),
+			CreatedAt: row.Poll.CreatedAt, ParticipantCount: int(row.ParticipantCount), VoteCount: int(row.VoteCount),
+			HasVoted: row.HasVoted != 0,
+		}
+		if row.WinnerLabel.Valid && row.StartAt.Int64+row.DurationMs.Int64 <= s.now().UnixMilli() {
+			item.Winner = &row.WinnerLabel.String
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}
+
+func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (api.Poll, error) {
+	in, err := normalize(in, false)
+	if err != nil {
+		return api.Poll{}, err
+	}
+	id := newID()
+	var poll api.Poll
+	err = s.st.Tx(ctx, func(q *db.Queries) error {
+		err := q.InsertPoll(ctx, db.InsertPollParams{
+			ID: id, OwnerID: userID, Title: in.Title, VoteRule: toJSON(in.VoteRule), CreatedAt: s.now().UnixMilli(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := insertContent(ctx, q, id, in); err != nil {
+			return err
+		}
+		poll, err = load(ctx, q, id)
+		return err
+	})
+	return poll, err
+}
+
+func insertContent(ctx context.Context, q *db.Queries, id string, in api.PollInput) error {
+	for i, o := range in.Options {
+		percent := 0
+		if o.Percent != nil {
+			percent = *o.Percent
+		}
+		err := q.InsertOption(ctx, db.InsertOptionParams{
+			ID: newID(), PollID: id, Position: int64(i), Label: o.Label, Kind: string(o.Kind), Percent: int64(percent),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	users, err := findUsers(ctx, q, in.Participants)
+	if err != nil {
+		return err
+	}
+	if len(users) != len(in.Participants) {
+		return apperr.Invalid("Jedna z przypisanych osób nie ma już konta.")
+	}
+	for i, p := range in.Participants {
+		var rule sql.NullString
+		if p.VoteRule != nil {
+			rule = sql.NullString{String: toJSON(p.VoteRule), Valid: true}
+		}
+		err := q.InsertParticipant(ctx, db.InsertParticipantParams{PollID: id, UserID: p.UserId, Position: int64(i), VoteRule: rule})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func findUsers(ctx context.Context, q *db.Queries, participants []api.ParticipantInput) (map[string]api.User, error) {
+	found := map[string]api.User{}
+	if len(participants) == 0 {
+		return found, nil
+	}
+	ids := make([]string, len(participants))
+	for i, p := range participants {
+		ids[i] = p.UserId
+	}
+	rows, err := q.ListUsers(ctx, ids)
+	for _, row := range rows {
+		found[row.ID] = User(row)
+	}
+	return found, err
+}
+
+// change wykonuje zmianę na ankiecie, do której userID ma dostęp, i powiadamia pokój.
+func (s *Service) change(ctx context.Context, userID, id string, fn func(q *db.Queries, poll api.Poll) error) (api.Poll, error) {
+	var poll api.Poll
+	err := s.st.Tx(ctx, func(q *db.Queries) error {
+		current, err := get(ctx, q, userID, id)
+		if err != nil {
+			return err
+		}
+		if err := fn(q, current); err != nil {
+			return err
+		}
+		poll, err = load(ctx, q, id)
+		return err
+	})
+	if err == nil {
+		s.Room.Changed(id)
+	}
+	return poll, err
+}
+
+func (s *Service) changeOwned(ctx context.Context, userID, id string, fn func(q *db.Queries, poll api.Poll) error) (api.Poll, error) {
+	return s.change(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if poll.Owner.Id != userID {
+			return &apperr.Error{Status: 403, Code: "not_owner", Message: "Może to zrobić tylko właściciel ankiety."}
+		}
+		return fn(q, poll)
+	})
+}
+
+func anyVotes(poll api.Poll) bool {
+	return slices.ContainsFunc(poll.Participants, func(p api.Participant) bool { return p.HasVoted })
+}
+
+func (s *Service) Update(ctx context.Context, userID, id string, in api.PollInput) (api.Poll, error) {
+	in, err := normalize(in, false)
+	if err != nil {
+		return api.Poll{}, err
+	}
+	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if poll.Status != api.Voting || anyVotes(poll) {
+			return apperr.Conflict("already_started", "Ktoś już zagłosował, więc ankiety nie można zmienić.")
+		}
+		if err := q.UpdatePoll(ctx, db.UpdatePollParams{Title: in.Title, VoteRule: toJSON(in.VoteRule), ID: id}); err != nil {
+			return err
+		}
+		if err := q.DeleteOptions(ctx, id); err != nil {
+			return err
+		}
+		if err := q.DeleteParticipants(ctx, id); err != nil {
+			return err
+		}
+		return insertContent(ctx, q, id, in)
+	})
+}
+
+func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs []string) (api.Poll, error) {
+	// Najpierw miejsce w pokoju: inaczej ostatni głos uruchomiłby koło, zanim głosujący tam dotrze.
+	if _, err := s.Get(ctx, user.Id, id); err != nil {
+		return api.Poll{}, err
+	}
+	s.Room.Expect(id, user)
+	return s.change(ctx, user.Id, id, func(q *db.Queries, poll api.Poll) error {
+		me := participant(poll, user.Id)
+		switch {
+		case me == nil:
+			return &apperr.Error{Status: 403, Code: "not_participant", Message: "Nie jesteś przypisany do tej ankiety."}
+		case me.HasVoted:
+			return apperr.Conflict("already_voted", "Twój głos już został oddany.")
+		case poll.Status != api.Voting:
+			return apperr.Conflict("voting_closed", "Głosowanie jest zamknięte.")
+		}
+		basic := 0
+		for _, o := range poll.Options {
+			if o.Kind == api.Basic {
+				basic++
+			}
+		}
+		rule := poll.VoteRule
+		if me.VoteRule != nil {
+			rule = *me.VoteRule
+		}
+		if !allows(rule, len(optionIDs), basic) {
+			return apperr.Invalid("Liczba zaznaczonych opcji nie zgadza się z zasadami ankiety.")
+		}
+		seen := map[string]bool{}
+		for _, optionID := range optionIDs {
+			known := slices.ContainsFunc(poll.Options, func(o api.PollOption) bool { return o.Id == optionID && o.Kind == api.Basic })
+			if !known || seen[optionID] {
+				return apperr.Invalid("Ankieta się zmieniła. Odśwież stronę i zagłosuj ponownie.")
+			}
+			seen[optionID] = true
+			if err := q.InsertChoice(ctx, db.InsertChoiceParams{PollID: id, UserID: user.Id, OptionID: optionID}); err != nil {
+				return err
+			}
+		}
+		return q.MarkVoted(ctx, db.MarkVotedParams{
+			VotedAt: sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}, PollID: id, UserID: user.Id,
+		})
+	})
+}
+
+func (s *Service) Close(ctx context.Context, userID, id string) (api.Poll, error) {
+	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if poll.Status != api.Voting {
+			return apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
+		}
+		if !anyVotes(poll) {
+			return apperr.Conflict("no_votes", "Nikt jeszcze nie zagłosował. Możesz anulować ankietę.")
+		}
+		return q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Closed), ID: id})
+	})
+}
+
+func (s *Service) Cancel(ctx context.Context, userID, id string) (api.Poll, error) {
+	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if poll.Status != api.Voting && poll.Status != api.Closed {
+			return apperr.Conflict("already_finished", "Ta ankieta jest już zakończona.")
+		}
+		return q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Cancelled), ID: id})
+	})
+}
+
+// SpinIf losuje wynik, jeśli ankieta jest na to gotowa, a ready potwierdzi gotowość graczy.
+// Wynik trafia do bazy, zanim ktokolwiek go zobaczy. Wszystko dzieje się w jednej transakcji zapisu,
+// więc głos albo zdąży się policzyć, albo zostanie odrzucony.
+func (s *Service) SpinIf(ctx context.Context, id string, ready func(api.Poll) bool) (poll api.Poll, spun bool, err error) {
+	err = s.st.Tx(ctx, func(q *db.Queries) error {
+		if poll, err = load(ctx, q, id); err != nil {
+			return err
+		}
+		complete := !slices.ContainsFunc(poll.Participants, func(p api.Participant) bool { return !p.HasVoted })
+		if !(poll.Status == api.Closed || (poll.Status == api.Voting && complete)) || !anyVotes(poll) || !ready(poll) {
+			return nil
+		}
+		spin, winner, err := draw(poll, s.now())
+		if err != nil {
+			return err
+		}
+		err = q.InsertSpin(ctx, db.InsertSpinParams{
+			PollID: id, Slices: toJSON(spin.Slices), WinnerOptionID: spin.WinnerOptionId, WinnerLabel: winner,
+			TargetAngle: spin.TargetAngle, StartAt: spin.StartAt, DurationMs: spin.DurationMs,
+		})
+		if err != nil {
+			return err
+		}
+		if err := q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Finished), ID: id}); err != nil {
+			return err
+		}
+		poll.Status, poll.Spin, spun = api.Finished, &spin, true
+		return nil
+	})
+	return poll, spun && err == nil, err
+}
+
+func draw(poll api.Poll, now time.Time) (api.Spin, string, error) {
+	options := make([]wheel.Option, len(poll.Options))
+	byID := map[string]api.PollOption{}
+	for i, o := range poll.Options {
+		options[i].ID = o.Id
+		if o.Percent != nil {
+			options[i].Percent = *o.Percent
+		}
+		byID[o.Id] = o
+	}
+	var ballots [][]string
+	for _, p := range poll.Participants {
+		if p.HasVoted {
+			ballots = append(ballots, *p.OptionIds)
+		}
+	}
+	parts, err := wheel.Slices(options, ballots)
+	if err != nil {
+		return api.Spin{}, "", err
+	}
+	winner, err := wheel.Draw(rand.Reader, parts)
+	if err != nil {
+		return api.Spin{}, "", err
+	}
+	spin := api.Spin{
+		WinnerOptionId: parts[winner].OptionID,
+		TargetAngle:    wheel.TargetAngle(parts, winner, spinTurns, mathrand.Float64()),
+		StartAt:        now.Add(countdown).UnixMilli(),
+		DurationMs:     spinDuration.Milliseconds(),
+	}
+	for _, part := range parts {
+		weight, _ := part.Weight.Float64()
+		o := byID[part.OptionID]
+		spin.Slices = append(spin.Slices, api.Slice{OptionId: o.Id, Label: o.Label, Kind: o.Kind, Weight: weight})
+	}
+	return spin, byID[spin.WinnerOptionId].Label, nil
+}
+
+func toJSON(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("typ nie do zapisania w JSON: %v", err))
+	}
+	return string(raw)
+}

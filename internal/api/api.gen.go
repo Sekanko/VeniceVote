@@ -327,7 +327,9 @@ type Poll struct {
 type PollInput struct {
 	Options      []OptionInput      `json:"options"`
 	Participants []ParticipantInput `json:"participants"`
-	Title        string             `json:"title"`
+
+	// Title W ankiecie wymagany, w szablonie może być pusty
+	Title string `json:"title"`
 
 	// VoteRule Dozwolone liczby głosów. Głosujący wybiera jedną z nich i zaznacza dokładnie tyle opcji.
 	// `all` oznacza wszystkie opcje zwykłe naraz.

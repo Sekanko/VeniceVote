@@ -3,7 +3,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"github.com/Sekanko/VeniceVote/internal/apperr"
 	"github.com/Sekanko/VeniceVote/internal/auth"
 	"github.com/Sekanko/VeniceVote/internal/config"
+	"github.com/Sekanko/VeniceVote/internal/limit"
+	"github.com/Sekanko/VeniceVote/internal/polls"
 	"github.com/Sekanko/VeniceVote/internal/store"
 )
 
@@ -22,19 +23,28 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 		return nil, err
 	}
 
+	pollService := polls.New(st)
+	pollService.Room = noRoom{}
+
 	mux := http.NewServeMux()
 	authService.Routes(mux)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(api.Health{Status: "ok"})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	mux.Handle("GET /api/me", authService.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user := auth.FromContext(r.Context()).User
-		_ = json.NewEncoder(w).Encode(api.User{Id: user.ID, Name: user.DisplayName})
-	})))
+
+	private := http.NewServeMux()
+	(&rest{st: st, polls: pollService, searches: limit.New(5, 15)}).register(private)
+	mux.Handle("/api/", authService.Require(http.MaxBytesHandler(private, 256<<10)))
 
 	go cleanUp(ctx, st)
 	return headers(sameOrigin(mux)), nil
 }
+
+type noRoom struct{}
+
+func (noRoom) Expect(string, api.User) {}
+func (noRoom) Changed(string)          {}
 
 // sameOrigin odrzuca mutacje z innych stron, także z sąsiednich subdomen, przed którymi SameSite nie chroni.
 func sameOrigin(next http.Handler) http.Handler {

@@ -356,7 +356,10 @@ components:
       type: object
       required: [title, options, voteRule, participants]
       properties:
-        title: { type: string, minLength: 1, maxLength: 120 }
+        title:
+          type: string
+          maxLength: 120
+          description: W ankiecie wymagany, w szablonie może być pusty
         options:
           type: array
           items: { $ref: "#/components/schemas/OptionInput" }
