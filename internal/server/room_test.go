@@ -232,6 +232,75 @@ func TestReloadDoesNotStartTheWheelButLeavingDoes(t *testing.T) {
 	waiting.spin()
 }
 
+func TestConditionsMetDuringAReloadStartTheWheel(t *testing.T) {
+	a := newApp(t)
+	anna := a.login("anna")
+	a.login("bartek")
+	_, poll := a.ballot([]string{"anna", "bartek"}, anna)
+	first := anna.join(poll.Id)
+	first.ready()
+	first.next("gotowość", func(m message) bool { return m.Type == "presence" && m.Seats[0].Ready })
+	first.ws.CloseNow()
+	<-first.closed
+	anna.must(200, "POST", "/api/polls/"+poll.Id+"/close", nil, nil)
+	anna.join(poll.Id).spin()
+}
+
+func TestRepeatedVoteDoesNotHoldASeat(t *testing.T) {
+	a := newApp(t)
+	anna, bartek := a.login("anna"), a.login("bartek")
+	_, poll := a.ballot([]string{"anna", "bartek"}, anna, bartek)
+	room := anna.join(poll.Id)
+	if got := bartek.vote(poll, 0); got != 409 {
+		t.Fatal(got)
+	}
+	start := time.Now()
+	room.ready()
+	room.spin()
+	if waited := time.Since(start); waited > server.TestArrivalGrace/2 {
+		t.Fatalf("koło czekało %v na osobę, której nie ma", waited)
+	}
+}
+
+func TestSlowAuthDoesNotDelayTheRoom(t *testing.T) {
+	a := newApp(t)
+	anna := a.login("anna")
+	_, poll := a.ballot([]string{"anna"}, anna)
+	room := anna.join(poll.Id)
+	release := a.oidc.Hang()
+	defer release()
+	a.expireChecks()
+	time.Sleep(200 * time.Millisecond) // sprawdzanie sesji (co 100 ms) już czeka na odpowiedź
+	start := time.Now()
+	room.send(map[string]any{"type": "ping", "clientTime": 1})
+	room.next("pong", func(m message) bool { return m.Type == "pong" })
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("pong po %v", waited)
+	}
+}
+
+func TestConnectionsPerPersonAreLimited(t *testing.T) {
+	a := newApp(t)
+	anna := a.login("anna")
+	_, poll := a.ballot([]string{"anna"}, anna)
+	var last *socket
+	for range 10 {
+		last = anna.join(poll.Id)
+	}
+	if _, resp, err := anna.dial(poll.Id, nil); err == nil || resp.StatusCode != 429 {
+		t.Fatalf("jedenaste połączenie: %v", err)
+	}
+	last.ws.CloseNow()
+	for range 50 { // zwolnione miejsce wraca do puli
+		if ws, _, err := anna.dial(poll.Id, nil); err == nil {
+			ws.CloseNow()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("limit nie zwalnia miejsc")
+}
+
 func TestReadinessCanBeWithdrawn(t *testing.T) {
 	a := newApp(t)
 	anna, bartek := a.login("anna"), a.login("bartek")

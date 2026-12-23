@@ -1,6 +1,7 @@
 package room
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,11 @@ func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerF
 			apperr.Write(w, err)
 			return
 		}
+		if !h.admit(session.User.ID) {
+			apperr.Write(w, apperr.TooMany)
+			return
+		}
+		defer h.dismiss(session.User.ID)
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: origins})
 		if err != nil {
 			return // Accept już odpowiedział, np. 403 dla obcego Origin
@@ -81,7 +87,8 @@ func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerF
 			room.leave()
 		}()
 
-		go c.write(ctx, h.RecheckEvery, func() error { return authService.Recheck(ctx, session) })
+		go c.write(ctx)
+		go c.recheck(ctx, h.RecheckEvery, func() error { return authService.Recheck(ctx, session) })
 		c.read(ctx, room)
 	}
 }
@@ -109,7 +116,7 @@ func (c *conn) read(ctx context.Context, r *room) {
 		r.mu.Lock()
 		switch message.Type {
 		case "ready":
-			r.setReady(c.user.Id, message.Ready)
+			err = r.setReady(c.user.Id, message.Ready)
 		case "chat":
 			err = r.say(c.user, message.Body)
 		default:
@@ -123,11 +130,27 @@ func (c *conn) read(ctx context.Context, r *room) {
 	}
 }
 
-func (c *conn) write(ctx context.Context, recheckEvery time.Duration, recheck func() error) {
+// recheck działa osobno, bo pytanie do SekankoAuth może trwać, a wiadomości nie mogą na nie czekać.
+func (c *conn) recheck(ctx context.Context, every time.Duration, valid func() error) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if errors.Is(valid(), apperr.Unauthenticated) {
+				c.kick(closeSessionEnded, "Sesja wygasła.")
+				return
+			}
+		}
+	}
+}
+
+func (c *conn) write(ctx context.Context) {
 	defer c.cancel()
-	ping, session := time.NewTicker(pingEvery), time.NewTicker(recheckEvery)
+	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
-	defer session.Stop()
 	for {
 		var err error
 		select {
@@ -141,11 +164,6 @@ func (c *conn) write(ctx context.Context, recheckEvery time.Duration, recheck fu
 			err = c.timed(ctx, func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, raw) })
 		case <-ping.C:
 			err = c.timed(ctx, c.ws.Ping)
-		case <-session.C:
-			if errors.Is(recheck(), apperr.Unauthenticated) {
-				c.ws.Close(closeSessionEnded, "Sesja wygasła.")
-				return
-			}
 		}
 		if err != nil {
 			return
@@ -160,12 +178,21 @@ func (c *conn) timed(ctx context.Context, fn func(context.Context) error) error 
 }
 
 func (c *conn) send(message any) {
-	raw, err := json.Marshal(message)
+	raw, err := encode(message)
 	if err != nil {
 		slog.Error("pokój: zapis wiadomości", "err", err)
 		return
 	}
 	c.enqueue(raw)
+}
+
+// encode nie zamienia <, > i & na sześcioznakowe kody: wiadomości nigdy nie trafiają do HTML.
+func encode(message any) ([]byte, error) {
+	var raw bytes.Buffer
+	encoder := json.NewEncoder(&raw)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(message)
+	return raw.Bytes(), err
 }
 
 // enqueue nigdy nie czeka: kto nie nadąża, zostaje rozłączony i połączy się od nowa ze świeżym stanem.

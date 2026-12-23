@@ -6,7 +6,6 @@ package room
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -28,6 +27,9 @@ import (
 const (
 	maxChat   = 500
 	dbTimeout = 10 * time.Second
+
+	maxSockets        = 1000
+	maxSocketsPerUser = 10
 )
 
 type Hub struct {
@@ -35,6 +37,7 @@ type Hub struct {
 	st    *store.Store
 	polls *polls.Service
 	chat  *limit.PerUser
+	ready *limit.PerUser
 
 	// ReturnGrace: tyle rozłączony gracz ma na powrót, zanim przestanie się liczyć. Bez tego odświeżenie
 	// strony przez jedyną niegotową osobę uruchomiłoby koło.
@@ -46,12 +49,37 @@ type Hub struct {
 
 	mu    sync.Mutex
 	rooms map[string]*room
+	// sockets liczy otwarte połączenia: łącznie i na osobę.
+	sockets map[string]int
+	total   int
 }
 
 func New(ctx context.Context, st *store.Store, service *polls.Service) *Hub {
 	return &Hub{
-		ctx: ctx, st: st, polls: service, chat: limit.New(1, 5), rooms: map[string]*room{},
+		ctx: ctx, st: st, polls: service, chat: limit.New(1, 5), ready: limit.New(2, 10),
+		rooms: map[string]*room{}, sockets: map[string]int{},
 		ReturnGrace: 5 * time.Second, ArrivalGrace: 10 * time.Second, RecheckEvery: time.Minute,
+	}
+}
+
+// admit rezerwuje połączenie. Po udanej rezerwacji trzeba wywołać dismiss.
+func (h *Hub) admit(userID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.total >= maxSockets || h.sockets[userID] >= maxSocketsPerUser {
+		return false
+	}
+	h.total++
+	h.sockets[userID]++
+	return true
+}
+
+func (h *Hub) dismiss(userID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.total--
+	if h.sockets[userID]--; h.sockets[userID] == 0 {
+		delete(h.sockets, userID)
 	}
 }
 
@@ -185,6 +213,8 @@ func (r *room) join(c *conn) error {
 
 	c.send(api.ServerSnapshot{Type: api.Snapshot, Poll: polls.View(poll, c.user.Id), Seats: r.presence(), Messages: messages})
 	r.sendPresence()
+	// Gotowa osoba mogła wrócić po odświeżeniu, w trakcie którego spełniły się pozostałe warunki.
+	r.trySpin()
 	return nil
 }
 
@@ -214,16 +244,20 @@ func (r *room) vacateAfter(s *seat, grace time.Duration) {
 	s.wait = timer
 }
 
-func (r *room) setReady(userID string, ready bool) {
+func (r *room) setReady(userID string, ready bool) error {
 	s := r.seat(userID)
 	if s == nil || s.ready == ready {
-		return
+		return nil
+	}
+	if !r.hub.ready.Allow(userID) {
+		return &apperr.Error{Status: 429, Code: "too_many_requests", Message: "Za szybko zmieniasz gotowość. Odczekaj chwilę."}
 	}
 	s.ready = ready
 	r.sendPresence()
 	if ready {
 		r.trySpin()
 	}
+	return nil
 }
 
 // trySpin uruchamia koło, gdy ankieta jest gotowa i gotowi są wszyscy obecni gracze.
@@ -272,8 +306,14 @@ func (r *room) say(user api.User, body string) error {
 	message := api.ChatMessage{Id: uuid.Must(uuid.NewV7()).String(), Author: user, Body: body, CreatedAt: time.Now().UnixMilli()}
 	ctx, cancel := context.WithTimeout(r.hub.ctx, dbTimeout)
 	defer cancel()
-	err := r.hub.st.InsertMessage(ctx, db.InsertMessageParams{
-		ID: message.Id, PollID: r.id, UserID: user.Id, Body: body, CreatedAt: message.CreatedAt,
+	err := r.hub.st.Tx(ctx, func(q *db.Queries) error {
+		err := q.InsertMessage(ctx, db.InsertMessageParams{
+			ID: message.Id, PollID: r.id, UserID: user.Id, Body: body, CreatedAt: message.CreatedAt,
+		})
+		if err != nil {
+			return err
+		}
+		return q.TrimMessages(ctx, r.id) // pokój pokazuje 300 ostatnich, starszych nie trzymamy
 	})
 	if err != nil {
 		return err
@@ -301,7 +341,7 @@ func (r *room) sendPoll(poll api.Poll) {
 }
 
 func (r *room) broadcast(message any) {
-	raw, err := json.Marshal(message)
+	raw, err := encode(message)
 	if err != nil {
 		slog.Error("pokój: zapis wiadomości", "err", err)
 		return
