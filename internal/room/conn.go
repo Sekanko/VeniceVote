@@ -1,0 +1,186 @@
+package room
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/Sekanko/VeniceVote/internal/api"
+	"github.com/Sekanko/VeniceVote/internal/apperr"
+	"github.com/Sekanko/VeniceVote/internal/auth"
+	"github.com/Sekanko/VeniceVote/internal/polls"
+)
+
+const (
+	closeSessionEnded websocket.StatusCode = 4401
+	closeNoAccess     websocket.StatusCode = 4403
+
+	writeTimeout = 10 * time.Second
+	pingEvery    = 25 * time.Second
+	maxMessage   = 4 << 10
+	outbox       = 64
+)
+
+// conn to jedna karta przeglądarki.
+type conn struct {
+	ws     *websocket.Conn
+	user   api.User
+	out    chan []byte
+	cancel context.CancelFunc
+	reason chan websocket.CloseError
+}
+
+// Handler obsługuje GET /api/polls/{id}/room. Wymaga sesji w kontekście (auth.Require).
+func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerFunc {
+	var origins []string
+	if u, err := url.Parse(publicURL); err == nil {
+		origins = []string{u.Host}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		session := auth.FromContext(r.Context())
+		pollID := r.PathValue("id")
+		poll, err := h.polls.Get(r.Context(), session.User.ID, pollID)
+		if err == nil && polls.MustVoteFirst(poll, session.User.ID) {
+			err = &apperr.Error{Status: http.StatusForbidden, Code: "vote_first", Message: "Najpierw oddaj głos."}
+		}
+		if err != nil {
+			apperr.Write(w, err)
+			return
+		}
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: origins})
+		if err != nil {
+			return // Accept już odpowiedział, np. 403 dla obcego Origin
+		}
+		defer ws.CloseNow()
+		ws.SetReadLimit(maxMessage)
+
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(h.ctx, cancel)()
+
+		c := &conn{
+			ws: ws, user: polls.User(session.User), out: make(chan []byte, outbox), cancel: cancel,
+			reason: make(chan websocket.CloseError, 1),
+		}
+		room := h.enter(pollID, true)
+		err = room.join(c)
+		room.leave()
+		if err != nil {
+			ws.Close(closeNoAccess, apperr.From(err).Message)
+			return
+		}
+		defer func() {
+			room.mu.Lock()
+			room.part(c)
+			room.leave()
+		}()
+
+		go c.write(ctx, h.RecheckEvery, func() error { return authService.Recheck(ctx, session) })
+		c.read(ctx, room)
+	}
+}
+
+func (c *conn) read(ctx context.Context, r *room) {
+	for {
+		_, raw, err := c.ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var message struct {
+			Type       string  `json:"type"`
+			Ready      bool    `json:"ready"`
+			Body       string  `json:"body"`
+			ClientTime float64 `json:"clientTime"`
+		}
+		if err := json.Unmarshal(raw, &message); err != nil {
+			c.ws.Close(websocket.StatusInvalidFramePayloadData, "Nieprawidłowa wiadomość.")
+			return
+		}
+		if message.Type == "ping" { // bez blokady pokoju: od czasu odpowiedzi zależy dokładność zegara
+			c.send(api.ServerPong{Type: api.Pong, ClientTime: message.ClientTime, ServerTime: time.Now().UnixMilli()})
+			continue
+		}
+		r.mu.Lock()
+		switch message.Type {
+		case "ready":
+			r.setReady(c.user.Id, message.Ready)
+		case "chat":
+			err = r.say(c.user, message.Body)
+		default:
+			err = apperr.Invalid("Nieznany rodzaj wiadomości.")
+		}
+		r.mu.Unlock() // c nadal siedzi w pokoju, więc nie może on być pusty
+		if err != nil {
+			e := apperr.From(err)
+			c.send(api.ServerError{Type: api.ServerErrorTypeError, Code: e.Code, Message: e.Message})
+		}
+	}
+}
+
+func (c *conn) write(ctx context.Context, recheckEvery time.Duration, recheck func() error) {
+	defer c.cancel()
+	ping, session := time.NewTicker(pingEvery), time.NewTicker(recheckEvery)
+	defer ping.Stop()
+	defer session.Stop()
+	for {
+		var err error
+		select {
+		case <-ctx.Done():
+			c.ws.Close(websocket.StatusGoingAway, "")
+			return
+		case reason := <-c.reason:
+			c.ws.Close(reason.Code, reason.Reason)
+			return
+		case raw := <-c.out:
+			err = c.timed(ctx, func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, raw) })
+		case <-ping.C:
+			err = c.timed(ctx, c.ws.Ping)
+		case <-session.C:
+			if errors.Is(recheck(), apperr.Unauthenticated) {
+				c.ws.Close(closeSessionEnded, "Sesja wygasła.")
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *conn) timed(ctx context.Context, fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	return fn(ctx)
+}
+
+func (c *conn) send(message any) {
+	raw, err := json.Marshal(message)
+	if err != nil {
+		slog.Error("pokój: zapis wiadomości", "err", err)
+		return
+	}
+	c.enqueue(raw)
+}
+
+// enqueue nigdy nie czeka: kto nie nadąża, zostaje rozłączony i połączy się od nowa ze świeżym stanem.
+func (c *conn) enqueue(raw []byte) {
+	select {
+	case c.out <- raw:
+	default:
+		c.cancel()
+	}
+}
+
+// kick zamyka połączenie z kodem, po którym klient nie próbuje wracać.
+func (c *conn) kick(code websocket.StatusCode, reason string) {
+	select {
+	case c.reason <- websocket.CloseError{Code: code, Reason: reason}:
+	default:
+	}
+}

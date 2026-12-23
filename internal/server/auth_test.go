@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Sekanko/VeniceVote/internal/api"
+	"github.com/Sekanko/VeniceVote/internal/oidctest"
 )
 
 func (a *app) expireChecks() {
@@ -200,7 +201,7 @@ func TestForgedDeletionEventsAreRefused(t *testing.T) {
 		}
 		return claims
 	}
-	stranger := newApp(t) // inny serwer, inny klucz
+	stranger := oidctest.New("x", "x", "x") // inny klucz
 	for name, token := range map[string]string{
 		"typ zwykłego JWT": a.oidc.Sign("JWT", a.deletionClaims("anna", "j1")),
 		"z nonce":          a.oidc.Sign("secevent+jwt", with("nonce", "n")),
@@ -211,7 +212,7 @@ func TestForgedDeletionEventsAreRefused(t *testing.T) {
 		"stare":            a.oidc.Sign("secevent+jwt", with("iat", time.Now().Add(-time.Hour).Unix())),
 		"bez iat":          a.oidc.Sign("secevent+jwt", with("iat", nil)),
 		"bez jti":          a.oidc.Sign("secevent+jwt", with("jti", nil)),
-		"cudzy klucz":      stranger.oidc.Sign("secevent+jwt", a.deletionClaims("anna", "j1")),
+		"cudzy klucz":      stranger.Sign("secevent+jwt", a.deletionClaims("anna", "j1")),
 		"śmieci":           "abc",
 	} {
 		if got := a.notify(token); got != 400 {

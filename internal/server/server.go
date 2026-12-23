@@ -7,14 +7,17 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Sekanko/VeniceVote/internal/api"
 	"github.com/Sekanko/VeniceVote/internal/apperr"
 	"github.com/Sekanko/VeniceVote/internal/auth"
 	"github.com/Sekanko/VeniceVote/internal/config"
 	"github.com/Sekanko/VeniceVote/internal/limit"
 	"github.com/Sekanko/VeniceVote/internal/polls"
+	"github.com/Sekanko/VeniceVote/internal/room"
 	"github.com/Sekanko/VeniceVote/internal/store"
 )
+
+// tuneHub skraca w testach czasy oczekiwania w pokoju.
+var tuneHub = func(*room.Hub) {}
 
 // New buduje aplikację. Zadania w tle kończą się razem z ctx.
 func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler, error) {
@@ -24,7 +27,14 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 	}
 
 	pollService := polls.New(st)
-	pollService.Room = noRoom{}
+	hub := room.New(ctx, st, pollService)
+	tuneHub(hub)
+	pollService.Room = hub
+	authService.OnErased = func(pollIDs []string) {
+		for _, id := range pollIDs {
+			hub.Changed(id)
+		}
+	}
 
 	mux := http.NewServeMux()
 	authService.Routes(mux)
@@ -35,16 +45,12 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 
 	private := http.NewServeMux()
 	(&rest{st: st, polls: pollService, searches: limit.New(5, 15)}).register(private)
+	private.HandleFunc("GET /api/polls/{id}/room", hub.Handler(authService, cfg.PublicURL))
 	mux.Handle("/api/", authService.Require(http.MaxBytesHandler(private, 256<<10)))
 
 	go cleanUp(ctx, st)
 	return headers(sameOrigin(mux)), nil
 }
-
-type noRoom struct{}
-
-func (noRoom) Expect(string, api.User) {}
-func (noRoom) Changed(string)          {}
 
 // sameOrigin odrzuca mutacje z innych stron, także z sąsiednich subdomen, przed którymi SameSite nie chroni.
 func sameOrigin(next http.Handler) http.Handler {

@@ -29,6 +29,7 @@ type app struct {
 
 func newApp(t *testing.T) *app {
 	t.Helper()
+	t.Parallel()
 	provider := httptest.NewUnstartedServer(nil)
 	provider.Start()
 	t.Cleanup(provider.Close)
