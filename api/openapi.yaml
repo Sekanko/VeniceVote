@@ -1,0 +1,591 @@
+openapi: 3.0.3
+info:
+  title: VeniceVote API
+  version: 1.0.0
+  description: |
+    Kontrakt między backendem a klientami (web, w przyszłości mobile).
+    Uwierzytelnienie: ciasteczko sesji albo `Authorization: Bearer <token sesji>`.
+servers:
+  - url: /
+security:
+  - session: []
+  - bearer: []
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      tags: [system]
+      security: []
+      responses:
+        "200":
+          description: Działa
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /api/auth/login:
+    get:
+      operationId: login
+      tags: [auth]
+      security: []
+      parameters:
+        - { name: returnTo, in: query, schema: { type: string } }
+      responses:
+        "302": { description: Przekierowanie do SekankoAuth }
+  /api/auth/callback:
+    get:
+      operationId: authCallback
+      tags: [auth]
+      security: []
+      responses:
+        "302": { description: Zalogowano; powrót do aplikacji }
+  /api/auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      responses:
+        "200":
+          description: Sesja usunięta. Klient powinien przejść pod `logoutUrl`, żeby zakończyć sesję w SekankoAuth.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LogoutResult" }
+  /api/auth/account-deleted:
+    post:
+      operationId: accountDeleted
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/secevent+jwt:
+            schema: { type: string }
+      responses:
+        "202": { description: Dane konta usunięte }
+        "400": { description: Nieprawidłowy token zdarzenia }
+  /api/me:
+    get:
+      operationId: getMe
+      tags: [users]
+      responses:
+        "200":
+          description: Zalogowany użytkownik
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/users:
+    get:
+      operationId: searchUsers
+      tags: [users]
+      description: Szuka wśród osób, które choć raz zalogowały się do VeniceVote.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Najwyżej 10 osób
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls:
+    get:
+      operationId: listPolls
+      tags: [polls]
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [owned, assigned]
+        - name: before
+          in: query
+          description: Wartość `nextBefore` z poprzedniej strony
+          schema: { type: string }
+      responses:
+        "200":
+          description: Ankiety od najnowszej, po 30
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PollPage" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createPoll
+      tags: [polls]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PollInput" }
+      responses:
+        "201":
+          description: Utworzono
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getPoll
+      tags: [polls]
+      responses:
+        "200":
+          description: Ankieta
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updatePoll
+      tags: [polls]
+      description: Tylko właściciel i tylko do pierwszego głosu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PollInput" }
+      responses:
+        "200":
+          description: Zapisano
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/vote:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: vote
+      tags: [polls]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VoteInput" }
+      responses:
+        "200":
+          description: Głos przyjęty
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/close:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: closePoll
+      tags: [polls]
+      description: Zamyka głosowanie przed kompletem głosów. Wymaga co najmniej jednego głosu.
+      responses:
+        "200":
+          description: Zamknięto
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: cancelPoll
+      tags: [polls]
+      responses:
+        "200":
+          description: Anulowano
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/room:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: joinRoom
+      tags: [room]
+      description: |
+        WebSocket. Klient wysyła `ClientMessage`, serwer `ServerMessage`; pierwszą wiadomością jest `snapshot`.
+        Kody zamknięcia: 4401 sesja wygasła, 4403 brak dostępu.
+      responses:
+        "101": { description: WebSocket }
+        "403": { description: Obcy Origin albo głos jeszcze nieoddany }
+        "404": { description: Brak takiej ankiety }
+  /api/templates:
+    get:
+      operationId: listTemplates
+      tags: [templates]
+      responses:
+        "200":
+          description: Szablony użytkownika
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Template" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTemplate
+      tags: [templates]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TemplateInput" }
+      responses:
+        "201":
+          description: Utworzono
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Template" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/templates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getTemplate
+      tags: [templates]
+      responses:
+        "200":
+          description: Szablon
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Template" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateTemplate
+      tags: [templates]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TemplateInput" }
+      responses:
+        "200":
+          description: Zapisano
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Template" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTemplate
+      tags: [templates]
+      responses:
+        "204": { description: Usunięto }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: __Host-vv_session }
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Błąd
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stały kod, np. `not_found`, `already_voted`
+        message:
+          type: string
+          description: Komunikat po polsku, gotowy do pokazania
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+    LogoutResult:
+      type: object
+      required: [logoutUrl]
+      properties:
+        logoutUrl: { type: string }
+    User:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        avatarUrl: { type: string }
+    VoteRule:
+      type: object
+      description: |
+        Dozwolone liczby głosów. Głosujący wybiera jedną z nich i zaznacza dokładnie tyle opcji.
+        `all` oznacza wszystkie opcje zwykłe naraz.
+      required: [counts, all]
+      properties:
+        counts:
+          type: array
+          items: { type: integer, minimum: 1 }
+        all: { type: boolean }
+    OptionKind:
+      type: string
+      enum: [basic, special]
+    OptionInput:
+      type: object
+      required: [label, kind]
+      properties:
+        label: { type: string, minLength: 1, maxLength: 80 }
+        kind: { $ref: "#/components/schemas/OptionKind" }
+        percent:
+          type: integer
+          minimum: 1
+          maximum: 99
+          description: Stały udział w kole; tylko dla opcji specjalnych
+    ParticipantInput:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
+        voteRule: { $ref: "#/components/schemas/VoteRule" }
+    PollInput:
+      type: object
+      required: [title, options, voteRule, participants]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/OptionInput" }
+        voteRule: { $ref: "#/components/schemas/VoteRule" }
+        participants:
+          type: array
+          items: { $ref: "#/components/schemas/ParticipantInput" }
+    VoteInput:
+      type: object
+      required: [optionIds]
+      properties:
+        optionIds:
+          type: array
+          items: { type: string }
+    PollStatus:
+      type: string
+      enum: [voting, closed, finished, cancelled]
+    PollOption:
+      type: object
+      required: [id, label, kind]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        kind: { $ref: "#/components/schemas/OptionKind" }
+        percent: { type: integer }
+    Participant:
+      type: object
+      required: [user, hasVoted]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        voteRule:
+          $ref: "#/components/schemas/VoteRule"
+        hasVoted: { type: boolean }
+        optionIds:
+          type: array
+          description: Oddane głosy; brak pola, gdy pytający sam jeszcze nie zagłosował
+          items: { type: string }
+    Slice:
+      type: object
+      required: [optionId, label, kind, weight]
+      properties:
+        optionId: { type: string }
+        label: { type: string }
+        kind: { $ref: "#/components/schemas/OptionKind" }
+        weight:
+          type: number
+          format: double
+          description: Udział w kole, od 0 do 1
+    Spin:
+      type: object
+      description: |
+        Wycinki leżą zgodnie z ruchem wskazówek zegara od godziny 12, tam też jest wskaźnik.
+        Koło obraca się od 0 do `targetAngle` radianów zgodnie z ruchem wskazówek.
+      required: [slices, winnerOptionId, targetAngle, startAt, durationMs]
+      properties:
+        slices:
+          type: array
+          items: { $ref: "#/components/schemas/Slice" }
+        winnerOptionId: { type: string }
+        targetAngle: { type: number, format: double }
+        startAt:
+          type: integer
+          format: int64
+          description: Czas serwera, ms od epoki
+        durationMs: { type: integer, format: int64 }
+    Poll:
+      type: object
+      required: [id, title, status, owner, createdAt, options, voteRule, participants]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/PollStatus" }
+        owner: { $ref: "#/components/schemas/User" }
+        createdAt: { type: integer, format: int64 }
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/PollOption" }
+        voteRule: { $ref: "#/components/schemas/VoteRule" }
+        participants:
+          type: array
+          items: { $ref: "#/components/schemas/Participant" }
+        spin: { $ref: "#/components/schemas/Spin" }
+    PollSummary:
+      type: object
+      required: [id, title, status, owner, createdAt, participantCount, voteCount, hasVoted]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/PollStatus" }
+        owner: { $ref: "#/components/schemas/User" }
+        createdAt: { type: integer, format: int64 }
+        participantCount: { type: integer }
+        voteCount: { type: integer }
+        hasVoted: { type: boolean }
+        winner:
+          type: string
+          description: Etykieta wylosowanej opcji, dopiero po zatrzymaniu koła
+    PollPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/PollSummary" }
+        nextBefore: { type: string }
+    TemplateInput:
+      type: object
+      required: [name, config]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        config: { $ref: "#/components/schemas/PollInput" }
+    Template:
+      type: object
+      required: [id, name, config, participants, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        config: { $ref: "#/components/schemas/PollInput" }
+        participants:
+          type: array
+          description: Osoby z `config.participants`, które nadal istnieją
+          items: { $ref: "#/components/schemas/User" }
+        createdAt: { type: integer, format: int64 }
+    # --- Pokój (WebSocket) ---
+    ChatMessage:
+      type: object
+      required: [id, author, body, createdAt]
+      properties:
+        id: { type: string }
+        author: { $ref: "#/components/schemas/User" }
+        body: { type: string }
+        createdAt: { type: integer, format: int64 }
+    Seat:
+      type: object
+      description: Osoba obecna w pokoju
+      required: [user, ready]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        ready: { type: boolean }
+    ClientMessage:
+      oneOf:
+        - $ref: "#/components/schemas/ClientReady"
+        - $ref: "#/components/schemas/ClientChat"
+        - $ref: "#/components/schemas/ClientPing"
+      discriminator:
+        propertyName: type
+        mapping:
+          ready: "#/components/schemas/ClientReady"
+          chat: "#/components/schemas/ClientChat"
+          ping: "#/components/schemas/ClientPing"
+    ClientReady:
+      type: object
+      required: [type, ready]
+      properties:
+        type: { type: string, enum: [ready] }
+        ready: { type: boolean }
+    ClientChat:
+      type: object
+      required: [type, body]
+      properties:
+        type: { type: string, enum: [chat] }
+        body: { type: string, minLength: 1, maxLength: 500 }
+    ClientPing:
+      type: object
+      required: [type, clientTime]
+      properties:
+        type: { type: string, enum: [ping] }
+        clientTime: { type: number, format: double }
+    ServerMessage:
+      oneOf:
+        - $ref: "#/components/schemas/ServerSnapshot"
+        - $ref: "#/components/schemas/ServerPoll"
+        - $ref: "#/components/schemas/ServerPresence"
+        - $ref: "#/components/schemas/ServerChat"
+        - $ref: "#/components/schemas/ServerPong"
+        - $ref: "#/components/schemas/ServerError"
+      discriminator:
+        propertyName: type
+        mapping:
+          snapshot: "#/components/schemas/ServerSnapshot"
+          poll: "#/components/schemas/ServerPoll"
+          presence: "#/components/schemas/ServerPresence"
+          chat: "#/components/schemas/ServerChat"
+          pong: "#/components/schemas/ServerPong"
+          error: "#/components/schemas/ServerError"
+    ServerSnapshot:
+      type: object
+      required: [type, poll, seats, messages]
+      properties:
+        type: { type: string, enum: [snapshot] }
+        poll: { $ref: "#/components/schemas/Poll" }
+        seats:
+          type: array
+          items: { $ref: "#/components/schemas/Seat" }
+        messages:
+          type: array
+          items: { $ref: "#/components/schemas/ChatMessage" }
+    ServerPoll:
+      type: object
+      description: Nowy stan ankiety. Pole `poll.spin` oznacza, że koło rusza.
+      required: [type, poll]
+      properties:
+        type: { type: string, enum: [poll] }
+        poll: { $ref: "#/components/schemas/Poll" }
+    ServerPresence:
+      type: object
+      required: [type, seats]
+      properties:
+        type: { type: string, enum: [presence] }
+        seats:
+          type: array
+          items: { $ref: "#/components/schemas/Seat" }
+    ServerChat:
+      type: object
+      required: [type, message]
+      properties:
+        type: { type: string, enum: [chat] }
+        message: { $ref: "#/components/schemas/ChatMessage" }
+    ServerPong:
+      type: object
+      required: [type, clientTime, serverTime]
+      properties:
+        type: { type: string, enum: [pong] }
+        clientTime: { type: number, format: double }
+        serverTime: { type: integer, format: int64 }
+    ServerError:
+      type: object
+      required: [type, code, message]
+      properties:
+        type: { type: string, enum: [error] }
+        code: { type: string }
+        message: { type: string }
