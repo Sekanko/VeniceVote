@@ -1,0 +1,10 @@
+/bin/
+/data/
+/backups/
+.env
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+.omc/
+.idea/
