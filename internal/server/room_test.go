@@ -287,16 +287,19 @@ func TestConnectionsPerPersonAreLimited(t *testing.T) {
 	for range 10 {
 		last = anna.join(poll.Id)
 	}
-	if _, resp, err := anna.dial(poll.Id, nil); err == nil || resp.StatusCode != 429 {
-		t.Fatalf("jedenaste połączenie: %v", err)
+	extra := anna.join(poll.Id)
+	if code := extra.closeCode(); code != 4403 {
+		t.Fatalf("jedenaste połączenie: %d", code)
 	}
 	last.ws.CloseNow()
 	for range 50 { // zwolnione miejsce wraca do puli
-		if ws, _, err := anna.dial(poll.Id, nil); err == nil {
-			ws.CloseNow()
+		time.Sleep(20 * time.Millisecond)
+		again := anna.join(poll.Id)
+		select {
+		case <-again.closed:
+		case <-again.in:
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("limit nie zwalnia miejsc")
 }

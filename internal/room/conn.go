@@ -54,16 +54,23 @@ func (h *Hub) Handler(authService *auth.Service, publicURL string) http.HandlerF
 			apperr.Write(w, err)
 			return
 		}
-		if !h.admit(session.User.ID) {
-			apperr.Write(w, apperr.TooMany)
+		full := h.admit(session.User.ID)
+		if full == nil {
+			defer h.dismiss(session.User.ID)
+		} else if !errors.Is(full, errTooManyTabs) {
+			apperr.Write(w, full)
 			return
 		}
-		defer h.dismiss(session.User.ID)
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: origins})
 		if err != nil {
 			return // Accept już odpowiedział, np. 403 dla obcego Origin
 		}
 		defer ws.CloseNow()
+		if full != nil {
+			// Przeglądarka nie pokazuje stronie odpowiedzi 429, więc powód trafia do niej w ramce zamknięcia.
+			ws.Close(closeNoAccess, errTooManyTabs.Message)
+			return
+		}
 		ws.SetReadLimit(maxMessage)
 
 		ctx, cancel := context.WithCancel(r.Context())

@@ -62,16 +62,21 @@ func New(ctx context.Context, st *store.Store, service *polls.Service) *Hub {
 	}
 }
 
+var errTooManyTabs = &apperr.Error{Status: 429, Code: "too_many_tabs", Message: "Masz otwartych zbyt wiele kart z pokojami. Zamknij którąś i odśwież stronę."}
+
 // admit rezerwuje połączenie. Po udanej rezerwacji trzeba wywołać dismiss.
-func (h *Hub) admit(userID string) bool {
+func (h *Hub) admit(userID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.total >= maxSockets || h.sockets[userID] >= maxSocketsPerUser {
-		return false
+	if h.sockets[userID] >= maxSocketsPerUser {
+		return errTooManyTabs
+	}
+	if h.total >= maxSockets {
+		return apperr.TooMany
 	}
 	h.total++
 	h.sockets[userID]++
-	return true
+	return nil
 }
 
 func (h *Hub) dismiss(userID string) {
