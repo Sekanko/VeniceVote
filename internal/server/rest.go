@@ -100,6 +100,11 @@ func (h *rest) ClosePoll(ctx context.Context, r api.ClosePollRequestObject) (api
 	return api.ClosePoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
 }
 
+func (h *rest) SpinPoll(ctx context.Context, r api.SpinPollRequestObject) (api.SpinPollResponseObject, error) {
+	poll, err := h.polls.Spin(ctx, me(ctx).Id, r.Id)
+	return api.SpinPoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
+}
+
 func (h *rest) CancelPoll(ctx context.Context, r api.CancelPollRequestObject) (api.CancelPollResponseObject, error) {
 	poll, err := h.polls.Cancel(ctx, me(ctx).Id, r.Id)
 	return api.CancelPoll200JSONResponse(polls.View(poll, me(ctx).Id)), err

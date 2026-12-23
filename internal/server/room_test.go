@@ -186,6 +186,44 @@ func TestWheelWaitsForMissingVotesUntilTheOwnerCloses(t *testing.T) {
 	}
 }
 
+func TestOwnerForcesTheWheel(t *testing.T) {
+	a := newApp(t)
+	anna, bartek := a.login("anna"), a.login("bartek")
+	a.login("celina")
+	poll := anna.create(dinner("anna", "bartek", "celina"))
+	path := "/api/polls/" + poll.Id + "/spin"
+	anna.must(409, "POST", path, nil, nil) // nikt nie zagłosował
+	anna.vote(poll, 0)
+	bartek.vote(poll, 1)
+	owner, player := anna.join(poll.Id), bartek.join(poll.Id)
+	bartek.must(403, "POST", path, nil, nil)
+	owner.noSpin(short)
+
+	anna.must(200, "POST", path, nil, nil) // Celina nie zagłosowała, nikt nie jest gotowy
+	first, second := owner.spin(), player.spin()
+	if fmt.Sprint(first) != fmt.Sprint(second) {
+		t.Fatalf("różne koła:\n%+v\n%+v", first, second)
+	}
+	if len(first.Slices) != 2 {
+		t.Fatalf("wycinki %+v", first.Slices)
+	}
+	anna.must(409, "POST", path, nil, nil) // jedno losowanie na ankietę
+	if got := a.login("celina").vote(poll, 0); got != 409 {
+		t.Fatalf("głos po losowaniu: %d", got)
+	}
+}
+
+func TestOwnerForcesTheWheelAfterClosing(t *testing.T) {
+	a := newApp(t)
+	a.login("bartek")
+	anna, poll := a.ballot([]string{"anna", "bartek"}, a.login("anna"))
+	anna.must(200, "POST", "/api/polls/"+poll.Id+"/close", nil, nil)
+	room := anna.join(poll.Id)
+	room.noSpin(short) // Anna nie jest gotowa
+	anna.must(200, "POST", "/api/polls/"+poll.Id+"/spin", nil, nil)
+	room.spin()
+}
+
 func TestLastVoterIsAwaited(t *testing.T) {
 	a := newApp(t)
 	anna, bartek := a.login("anna"), a.login("bartek")

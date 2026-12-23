@@ -410,15 +410,31 @@ func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs 
 	})
 }
 
+var errNoVotes = apperr.Conflict("no_votes", "Nikt jeszcze nie zagłosował. Możesz anulować ankietę.")
+
 func (s *Service) Close(ctx context.Context, userID, id string) (api.Poll, error) {
 	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
 		if poll.Status != api.Voting {
 			return apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
 		}
 		if !anyVotes(poll) {
-			return apperr.Conflict("no_votes", "Nikt jeszcze nie zagłosował. Możesz anulować ankietę.")
+			return errNoVotes
 		}
 		return q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Closed), ID: id})
+	})
+}
+
+// Spin uruchamia koło na żądanie właściciela, bez czekania na brakujące głosy i gotowość.
+func (s *Service) Spin(ctx context.Context, userID, id string) (api.Poll, error) {
+	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if poll.Status != api.Voting && poll.Status != api.Closed {
+			return apperr.Conflict("already_finished", "Ta ankieta jest już zakończona.")
+		}
+		if !anyVotes(poll) {
+			return errNoVotes
+		}
+		_, err := s.spin(ctx, q, poll)
+		return err
 	})
 }
 
@@ -432,8 +448,7 @@ func (s *Service) Cancel(ctx context.Context, userID, id string) (api.Poll, erro
 }
 
 // SpinIf losuje wynik, jeśli ankieta jest na to gotowa, a ready potwierdzi gotowość graczy.
-// Wynik trafia do bazy, zanim ktokolwiek go zobaczy. Wszystko dzieje się w jednej transakcji zapisu,
-// więc głos albo zdąży się policzyć, albo zostanie odrzucony.
+// Wszystko dzieje się w jednej transakcji zapisu, więc głos albo zdąży się policzyć, albo zostanie odrzucony.
 func (s *Service) SpinIf(ctx context.Context, id string, ready func(api.Poll) bool) (poll api.Poll, spun bool, err error) {
 	err = s.st.Tx(ctx, func(q *db.Queries) error {
 		if poll, err = load(ctx, q, id); err != nil {
@@ -443,24 +458,30 @@ func (s *Service) SpinIf(ctx context.Context, id string, ready func(api.Poll) bo
 		if !(poll.Status == api.Closed || (poll.Status == api.Voting && complete)) || !anyVotes(poll) || !ready(poll) {
 			return nil
 		}
-		spin, winner, err := draw(poll, s.now())
+		spin, err := s.spin(ctx, q, poll)
 		if err != nil {
-			return err
-		}
-		err = q.InsertSpin(ctx, db.InsertSpinParams{
-			PollID: id, Slices: toJSON(spin.Slices), WinnerOptionID: spin.WinnerOptionId, WinnerLabel: winner,
-			TargetAngle: spin.TargetAngle, StartAt: spin.StartAt, DurationMs: spin.DurationMs,
-		})
-		if err != nil {
-			return err
-		}
-		if err := q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Finished), ID: id}); err != nil {
 			return err
 		}
 		poll.Status, poll.Spin, spun = api.Finished, &spin, true
 		return nil
 	})
 	return poll, spun && err == nil, err
+}
+
+// spin losuje i zapisuje wynik, zanim ktokolwiek go zobaczy.
+func (s *Service) spin(ctx context.Context, q *db.Queries, poll api.Poll) (api.Spin, error) {
+	spin, winner, err := draw(poll, s.now())
+	if err != nil {
+		return api.Spin{}, err
+	}
+	err = q.InsertSpin(ctx, db.InsertSpinParams{
+		PollID: poll.Id, Slices: toJSON(spin.Slices), WinnerOptionID: spin.WinnerOptionId, WinnerLabel: winner,
+		TargetAngle: spin.TargetAngle, StartAt: spin.StartAt, DurationMs: spin.DurationMs,
+	})
+	if err != nil {
+		return api.Spin{}, err
+	}
+	return spin, q.SetPollStatus(ctx, db.SetPollStatusParams{Status: string(api.Finished), ID: poll.Id})
 }
 
 func draw(poll api.Poll, now time.Time) (api.Spin, string, error) {

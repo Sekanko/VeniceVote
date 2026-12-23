@@ -944,6 +944,9 @@ type ServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(w http.ResponseWriter, r *http.Request, id Id)
 
+	// (POST /api/polls/{id}/spin)
+	SpinPoll(w http.ResponseWriter, r *http.Request, id Id)
+
 	// (POST /api/polls/{id}/vote)
 	Vote(w http.ResponseWriter, r *http.Request, id Id)
 
@@ -1171,6 +1174,32 @@ func (siw *ServerInterfaceWrapper) ClosePoll(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ClosePoll(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SpinPoll operation middleware
+func (siw *ServerInterfaceWrapper) SpinPoll(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SpinPoll(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1474,6 +1503,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/polls/{id}", wrapper.UpdatePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/vote", wrapper.Vote)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/close", wrapper.ClosePoll)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/spin", wrapper.SpinPoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/cancel", wrapper.CancelPoll)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/templates", wrapper.ListTemplates)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/templates", wrapper.CreateTemplate)
@@ -1780,6 +1810,45 @@ func (response ClosePolldefaultJSONResponse) VisitClosePollResponse(w http.Respo
 	return err
 }
 
+type SpinPollRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type SpinPollResponseObject interface {
+	VisitSpinPollResponse(w http.ResponseWriter) error
+}
+
+type SpinPoll200JSONResponse Poll
+
+func (response SpinPoll200JSONResponse) VisitSpinPollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SpinPolldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response SpinPolldefaultJSONResponse) VisitSpinPollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type VoteRequestObject struct {
 	Id   Id `json:"id"`
 	Body *VoteJSONRequestBody
@@ -2075,6 +2144,9 @@ type StrictServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(ctx context.Context, request ClosePollRequestObject) (ClosePollResponseObject, error)
 
+	// (POST /api/polls/{id}/spin)
+	SpinPoll(ctx context.Context, request SpinPollRequestObject) (SpinPollResponseObject, error)
+
 	// (POST /api/polls/{id}/vote)
 	Vote(ctx context.Context, request VoteRequestObject) (VoteResponseObject, error)
 
@@ -2348,6 +2420,32 @@ func (sh *strictHandler) ClosePoll(w http.ResponseWriter, r *http.Request, id Id
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ClosePollResponseObject); ok {
 		if err := validResponse.VisitClosePollResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SpinPoll operation middleware
+func (sh *strictHandler) SpinPoll(w http.ResponseWriter, r *http.Request, id Id) {
+	var request SpinPollRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SpinPoll(ctx, request.(SpinPollRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SpinPoll")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SpinPollResponseObject); ok {
+		if err := validResponse.VisitSpinPollResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -193,6 +193,22 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Poll" }
         default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/spin:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: spinPoll
+      tags: [polls]
+      description: |
+        Właściciel uruchamia koło od razu, bez czekania na brakujące głosy i gotowość.
+        Wymaga co najmniej jednego głosu.
+      responses:
+        "200":
+          description: Koło ruszyło
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
   /api/polls/{id}/cancel:
     parameters:
       - $ref: "#/components/parameters/Id"
