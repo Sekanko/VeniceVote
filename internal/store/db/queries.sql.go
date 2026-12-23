@@ -81,6 +81,20 @@ func (q *Queries) DeleteOptions(ctx context.Context, pollID string) error {
 	return err
 }
 
+const deleteParticipant = `-- name: DeleteParticipant :exec
+DELETE FROM poll_participants WHERE poll_id = ? AND user_id = ?
+`
+
+type DeleteParticipantParams struct {
+	PollID string
+	UserID string
+}
+
+func (q *Queries) DeleteParticipant(ctx context.Context, arg DeleteParticipantParams) error {
+	_, err := q.db.ExecContext(ctx, deleteParticipant, arg.PollID, arg.UserID)
+	return err
+}
+
 const deleteParticipants = `-- name: DeleteParticipants :exec
 DELETE FROM poll_participants WHERE poll_id = ?
 `
@@ -245,6 +259,20 @@ type InsertChoiceParams struct {
 
 func (q *Queries) InsertChoice(ctx context.Context, arg InsertChoiceParams) error {
 	_, err := q.db.ExecContext(ctx, insertChoice, arg.PollID, arg.UserID, arg.OptionID)
+	return err
+}
+
+const insertDecline = `-- name: InsertDecline :exec
+INSERT INTO poll_declines (poll_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING
+`
+
+type InsertDeclineParams struct {
+	PollID string
+	UserID string
+}
+
+func (q *Queries) InsertDecline(ctx context.Context, arg InsertDeclineParams) error {
+	_, err := q.db.ExecContext(ctx, insertDecline, arg.PollID, arg.UserID)
 	return err
 }
 
@@ -529,6 +557,42 @@ func (q *Queries) ListChoices(ctx context.Context, pollID string) ([]VoteChoice,
 	for rows.Next() {
 		var i VoteChoice
 		if err := rows.Scan(&i.PollID, &i.UserID, &i.OptionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeclined = `-- name: ListDeclined :many
+SELECT users.id, users.display_name, users.search_name, users.avatar_url, users.ghost FROM poll_declines d JOIN users ON users.id = d.user_id
+WHERE d.poll_id = ?1
+  AND NOT EXISTS (SELECT 1 FROM poll_participants p WHERE p.poll_id = d.poll_id AND p.user_id = d.user_id)
+ORDER BY users.search_name
+`
+
+func (q *Queries) ListDeclined(ctx context.Context, pollID string) ([]User, error) {
+	rows, err := q.db.QueryContext(ctx, listDeclined, pollID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.DisplayName,
+			&i.SearchName,
+			&i.AvatarUrl,
+			&i.Ghost,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

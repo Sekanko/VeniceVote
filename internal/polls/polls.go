@@ -124,6 +124,18 @@ func load(ctx context.Context, q *db.Queries, id string) (api.Poll, error) {
 		poll.Participants = append(poll.Participants, participant)
 	}
 
+	declined, err := q.ListDeclined(ctx, id)
+	if err != nil {
+		return poll, err
+	}
+	if len(declined) > 0 {
+		users := make([]api.User, len(declined))
+		for i, u := range declined {
+			users[i] = User(u)
+		}
+		poll.Declined = &users
+	}
+
 	spin, err := q.GetSpin(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return poll, nil
@@ -153,6 +165,9 @@ func MustVoteFirst(poll api.Poll, userID string) bool {
 
 // View to ankieta oczami konkretnej osoby.
 func View(poll api.Poll, userID string) api.Poll {
+	if poll.Owner.Id != userID {
+		poll.Declined = nil
+	}
 	if !MustVoteFirst(poll, userID) {
 		return poll
 	}
@@ -164,8 +179,11 @@ func View(poll api.Poll, userID string) api.Poll {
 }
 
 var (
-	errJoinFirst     = &apperr.Error{Status: 403, Code: "join_first", Message: "To głosowanie jest publiczne. Dołącz, żeby oddać głos."}
-	errEntriesClosed = &apperr.Error{Status: 403, Code: "entries_closed", Message: "Do tego głosowania nie można już dołączyć."}
+	errNotParticipant = &apperr.Error{Status: 403, Code: "not_participant", Message: "Nie jesteś przypisany do tej ankiety."}
+	errAlreadyVoted   = apperr.Conflict("already_voted", "Twój głos już został oddany.")
+	errVotingClosed   = apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
+	errJoinFirst      = &apperr.Error{Status: 403, Code: "join_first", Message: "To głosowanie jest publiczne. Dołącz, żeby oddać głos."}
+	errEntriesClosed  = &apperr.Error{Status: 403, Code: "entries_closed", Message: "Do tego głosowania nie można już dołączyć."}
 )
 
 func joinable(poll api.Poll) bool {
@@ -399,11 +417,11 @@ func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs 
 		me := participant(poll, user.Id)
 		switch {
 		case me == nil:
-			return &apperr.Error{Status: 403, Code: "not_participant", Message: "Nie jesteś przypisany do tej ankiety."}
+			return errNotParticipant
 		case me.HasVoted:
-			return apperr.Conflict("already_voted", "Twój głos już został oddany.")
+			return errAlreadyVoted
 		case poll.Status != api.Voting:
-			return apperr.Conflict("voting_closed", "Głosowanie jest zamknięte.")
+			return errVotingClosed
 		}
 		basic := 0
 		for _, o := range poll.Options {
@@ -466,6 +484,33 @@ func (s *Service) Join(ctx context.Context, userID, id string) (api.Poll, error)
 	return poll, nil
 }
 
+// Decline usuwa z głosujących osobę, która odrzuca zaproszenie.
+func (s *Service) Decline(ctx context.Context, userID, id string) error {
+	err := s.st.Tx(ctx, func(q *db.Queries) error {
+		poll, err := get(ctx, q, userID, id)
+		if err != nil {
+			return err
+		}
+		me := participant(poll, userID)
+		switch {
+		case me == nil:
+			return errNotParticipant
+		case me.HasVoted:
+			return errAlreadyVoted
+		case poll.Status != api.Voting:
+			return errVotingClosed
+		}
+		if err := q.DeleteParticipant(ctx, db.DeleteParticipantParams{PollID: id, UserID: userID}); err != nil {
+			return err
+		}
+		return q.InsertDecline(ctx, db.InsertDeclineParams{PollID: id, UserID: userID})
+	})
+	if err == nil {
+		s.Room.Changed(id)
+	}
+	return err
+}
+
 // SetEntries blokuje albo odblokowuje dołączanie do publicznej ankiety.
 func (s *Service) SetEntries(ctx context.Context, userID, id string, open bool) (api.Poll, error) {
 	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
@@ -473,7 +518,7 @@ func (s *Service) SetEntries(ctx context.Context, userID, id string, open bool) 
 			return apperr.Conflict("not_public", "Do prywatnej ankiety i tak nikt nie może sam dołączyć.")
 		}
 		if poll.Status != api.Voting {
-			return apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
+			return errVotingClosed
 		}
 		return q.SetEntriesOpen(ctx, db.SetEntriesOpenParams{EntriesOpen: flag(open), ID: id})
 	})
@@ -484,7 +529,7 @@ var errNoVotes = apperr.Conflict("no_votes", "Nikt jeszcze nie zagłosował. Mo�
 func (s *Service) Close(ctx context.Context, userID, id string) (api.Poll, error) {
 	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
 		if poll.Status != api.Voting {
-			return apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
+			return errVotingClosed
 		}
 		if !anyVotes(poll) {
 			return errNoVotes

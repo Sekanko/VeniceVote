@@ -92,6 +92,10 @@ func (h *rest) JoinPoll(ctx context.Context, r api.JoinPollRequestObject) (api.J
 	return api.JoinPoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
 }
 
+func (h *rest) DeclinePoll(ctx context.Context, r api.DeclinePollRequestObject) (api.DeclinePollResponseObject, error) {
+	return api.DeclinePoll204Response{}, h.polls.Decline(ctx, me(ctx).Id, r.Id)
+}
+
 func (h *rest) SetEntries(ctx context.Context, r api.SetEntriesRequestObject) (api.SetEntriesResponseObject, error) {
 	poll, err := h.polls.SetEntries(ctx, me(ctx).Id, r.Id, r.Body.Open)
 	return api.SetEntries200JSONResponse(polls.View(poll, me(ctx).Id)), err

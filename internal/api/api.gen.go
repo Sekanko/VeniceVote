@@ -316,6 +316,9 @@ type ParticipantInput struct {
 type Poll struct {
 	CreatedAt int64 `json:"createdAt"`
 
+	// Declined Kto odrzucił zaproszenie; widzi to tylko właściciel
+	Declined *[]User `json:"declined,omitempty"`
+
 	// EntriesOpen Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
 	EntriesOpen  bool          `json:"entriesOpen"`
 	Id           string        `json:"id"`
@@ -964,6 +967,9 @@ type ServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(w http.ResponseWriter, r *http.Request, id Id)
 
+	// (POST /api/polls/{id}/decline)
+	DeclinePoll(w http.ResponseWriter, r *http.Request, id Id)
+
 	// (PUT /api/polls/{id}/entries)
 	SetEntries(w http.ResponseWriter, r *http.Request, id Id)
 
@@ -1200,6 +1206,32 @@ func (siw *ServerInterfaceWrapper) ClosePoll(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ClosePoll(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeclinePoll operation middleware
+func (siw *ServerInterfaceWrapper) DeclinePoll(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeclinePoll(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1581,6 +1613,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/polls/{id}", wrapper.UpdatePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/vote", wrapper.Vote)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/join", wrapper.JoinPoll)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/decline", wrapper.DeclinePoll)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/polls/{id}/entries", wrapper.SetEntries)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/close", wrapper.ClosePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/spin", wrapper.SpinPoll)
@@ -1879,6 +1912,39 @@ type ClosePolldefaultJSONResponse struct {
 }
 
 func (response ClosePolldefaultJSONResponse) VisitClosePollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeclinePollRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type DeclinePollResponseObject interface {
+	VisitDeclinePollResponse(w http.ResponseWriter) error
+}
+
+type DeclinePoll204Response struct {
+}
+
+func (response DeclinePoll204Response) VisitDeclinePollResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeclinePolldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response DeclinePolldefaultJSONResponse) VisitDeclinePollResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -2303,6 +2369,9 @@ type StrictServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(ctx context.Context, request ClosePollRequestObject) (ClosePollResponseObject, error)
 
+	// (POST /api/polls/{id}/decline)
+	DeclinePoll(ctx context.Context, request DeclinePollRequestObject) (DeclinePollResponseObject, error)
+
 	// (PUT /api/polls/{id}/entries)
 	SetEntries(ctx context.Context, request SetEntriesRequestObject) (SetEntriesResponseObject, error)
 
@@ -2585,6 +2654,32 @@ func (sh *strictHandler) ClosePoll(w http.ResponseWriter, r *http.Request, id Id
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ClosePollResponseObject); ok {
 		if err := validResponse.VisitClosePollResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeclinePoll operation middleware
+func (sh *strictHandler) DeclinePoll(w http.ResponseWriter, r *http.Request, id Id) {
+	var request DeclinePollRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeclinePoll(ctx, request.(DeclinePollRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeclinePoll")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeclinePollResponseObject); ok {
+		if err := validResponse.VisitDeclinePollResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

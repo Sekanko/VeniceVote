@@ -98,3 +98,49 @@ func TestJoiningHoldsTheWheel(t *testing.T) {
 	bartek.vote(poll, 1)
 	room.spin() // Bartek zagłosował, ale nie przyszedł do pokoju
 }
+
+func TestDecliningAnInvitation(t *testing.T) {
+	a := newApp(t)
+	anna, bartek, celina, stranger := a.login("anna"), a.login("bartek"), a.login("celina"), a.login("dawid")
+	poll := anna.create(dinner("anna", "bartek", "celina"))
+	path := "/api/polls/" + poll.Id
+	stranger.must(404, "POST", path+"/decline", nil, nil)
+	anna.vote(poll, 0)
+	anna.must(409, "POST", path+"/decline", nil, nil) // głos już oddany
+
+	// Koło czeka na Bartka i Celinę, a potem rusza bez Bartka.
+	room := anna.join(poll.Id)
+	room.ready()
+	celina.vote(poll, 1)
+	room.noSpin(300 * time.Millisecond)
+	bartek.must(204, "POST", path+"/decline", nil, nil)
+	if got := room.spin(); len(got.Slices) != 2 {
+		t.Fatalf("wycinki: %+v", got.Slices)
+	}
+
+	bartek.must(404, "GET", path, nil, nil)
+	if len(bartek.list("assigned")) != 0 {
+		t.Fatal("odrzucona ankieta nadal na liście")
+	}
+	if got := anna.poll(poll.Id).Declined; got == nil || len(*got) != 1 || (*got)[0].Id != "bartek" {
+		t.Fatalf("właściciel widzi: %+v", got)
+	}
+	if got := celina.poll(poll.Id).Declined; got != nil {
+		t.Fatalf("inni widzą, kto odrzucił: %+v", got)
+	}
+}
+
+func TestDeclinedPersonCanComeBack(t *testing.T) {
+	a := newApp(t)
+	anna, bartek := a.login("anna"), a.login("bartek")
+	poll := anna.create(open("anna", "bartek"))
+	path := "/api/polls/" + poll.Id
+	bartek.must(204, "POST", path+"/decline", nil, nil)
+	if len(bartek.list("public")) != 1 {
+		t.Fatal("publiczna ankieta ma wrócić na listę publicznych")
+	}
+	bartek.must(200, "POST", path+"/join", nil, nil)
+	if got := anna.poll(poll.Id); got.Declined != nil || len(got.Participants) != 2 {
+		t.Fatalf("po powrocie: %+v", got)
+	}
+}

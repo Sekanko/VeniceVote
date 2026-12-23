@@ -27,6 +27,11 @@ type Poll struct {
 	EntriesOpen int64
 }
 
+type PollDecline struct {
+	PollID string
+	UserID string
+}
+
 type PollOption struct {
 	ID       string
 	PollID   string

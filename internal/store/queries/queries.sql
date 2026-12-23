@@ -81,6 +81,18 @@ INSERT INTO poll_participants (poll_id, user_id, position)
 SELECT sqlc.arg(poll_id), sqlc.arg(user_id), coalesce(max(p.position), -1) + 1
 FROM poll_participants p WHERE p.poll_id = sqlc.arg(poll_id);
 
+-- name: DeleteParticipant :exec
+DELETE FROM poll_participants WHERE poll_id = ? AND user_id = ?;
+
+-- name: InsertDecline :exec
+INSERT INTO poll_declines (poll_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING;
+
+-- name: ListDeclined :many
+SELECT users.* FROM poll_declines d JOIN users ON users.id = d.user_id
+WHERE d.poll_id = sqlc.arg(poll_id)
+  AND NOT EXISTS (SELECT 1 FROM poll_participants p WHERE p.poll_id = d.poll_id AND p.user_id = d.user_id)
+ORDER BY users.search_name;
+
 -- name: DeleteParticipants :exec
 DELETE FROM poll_participants WHERE poll_id = ?;
 

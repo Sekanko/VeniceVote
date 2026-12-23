@@ -195,6 +195,17 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Poll" }
         default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/decline:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: declinePoll
+      tags: [polls]
+      description: Odrzuca zaproszenie. Możliwe tylko przed oddaniem głosu, dopóki trwa głosowanie.
+      responses:
+        "204":
+          description: Pytający nie jest już wśród głosujących
+        default: { $ref: "#/components/responses/Error" }
   /api/polls/{id}/entries:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -512,6 +523,10 @@ components:
         entriesOpen:
           type: boolean
           description: Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
+        declined:
+          type: array
+          description: Kto odrzucił zaproszenie; widzi to tylko właściciel
+          items: { $ref: "#/components/schemas/User" }
         spin: { $ref: "#/components/schemas/Spin" }
     PollSummary:
       type: object
