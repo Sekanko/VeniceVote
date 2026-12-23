@@ -59,9 +59,15 @@ func New(ctx context.Context, cfg config.Config, st *store.Store) (http.Handler,
 
 	private := http.NewServeMux()
 	(&rest{st: st, polls: pollService, announce: announcer, searches: limit.New(5, 15), moderation: moderator}).register(private)
-	private.HandleFunc("GET /api/polls/{id}/room", hub.Handler(authService, cfg.PublicURL))
 	announcer.Routes(private)
-	mux.Handle("/api/", authService.Require(limitWrites(http.MaxBytesHandler(private, 256<<10))))
+	signedIn := authService.Require
+	pace, atOnce := limitPace(), limitAtOnce(6, maxWait)
+	requests := http.MaxBytesHandler(private, 256<<10)
+	mux.Handle("/api/", signedIn(pace(atOnce(requests))))
+	// Lista szablonów bywa wielka: do kilku MB pamięci na jedno żądanie.
+	mux.Handle("GET /api/templates", signedIn(pace(atOnce(limitHeavy(requests)))))
+	// Pokój trwa godzinami, więc nie zajmuje miejsca zwykłym żądaniom. Połączenia liczy hub.
+	mux.Handle("GET /api/polls/{id}/room", signedIn(pace(hub.Handler(authService, cfg.PublicURL))))
 
 	// Zgłosić treść może każdy, także bez konta.
 	mux.Handle("POST /api/reports", limitReports(http.MaxBytesHandler(private, 32<<10)))
@@ -94,16 +100,68 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// limitWrites ogranicza tempo zmian jednej osoby; odczyty i WebSockety (GET) przepuszcza.
-func limitWrites(next http.Handler) http.Handler {
-	writes := limit.New(5, 60)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !writes.Allow(auth.FromContext(r.Context()).User.ID) {
+const (
+	// maxWait jest krótsze niż limit przeglądarki (10 s), żeby zdążyła dostać odpowiedź.
+	maxWait = 8 * time.Second
+	// maxHeavy: tyle ciężkich odpowiedzi powstaje naraz w całej aplikacji. Kontener ma 96 MB.
+	maxHeavy = 4
+	// heavyWrite: kto odbiera ciężką odpowiedź wolniej, zwalnia miejsce innym.
+	heavyWrite = 10 * time.Second
+)
+
+func userID(r *http.Request) string { return auth.FromContext(r.Context()).User.ID }
+
+// limitPace ogranicza tempo żądań jednej osoby, osobno odczytów i zmian.
+func limitPace() func(http.Handler) http.Handler {
+	reads, writes := limit.New(10, 100), limit.New(5, 60)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pace := writes
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				pace = reads
+			}
+			if !pace.Allow(userID(r)) {
+				apperr.Write(w, apperr.TooMany)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// limitAtOnce ogranicza liczbę równoległych żądań jednej osoby. Nadmiar czeka, a nie dostaje błędu.
+func limitAtOnce(most int, wait time.Duration) func(http.Handler) http.Handler {
+	slots := limit.NewSlots(most)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), wait)
+			defer cancel()
+			release, err := slots.Acquire(ctx, userID(r))
+			if err != nil {
+				apperr.Write(w, apperr.TooMany)
+				return
+			}
+			defer release()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// limitHeavy: jedna ciężka odpowiedź na osobę i maxHeavy w całej aplikacji. Miejsce zwalnia się dopiero po wysłaniu.
+func limitHeavy(next http.Handler) http.Handler {
+	everyone := limit.NewSlots(maxHeavy)
+	return limitAtOnce(1, maxWait)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), maxWait)
+		defer cancel()
+		release, err := everyone.Acquire(ctx, "")
+		if err != nil {
 			apperr.Write(w, apperr.TooMany)
 			return
 		}
+		defer release()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(heavyWrite))
 		next.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // sameOrigin odrzuca mutacje z innych stron, także z sąsiednich subdomen, przed którymi SameSite nie chroni.
