@@ -11,6 +11,22 @@ import (
 	"strings"
 )
 
+const addParticipant = `-- name: AddParticipant :exec
+INSERT INTO poll_participants (poll_id, user_id, position)
+SELECT ?1, ?2, coalesce(max(p.position), -1) + 1
+FROM poll_participants p WHERE p.poll_id = ?1
+`
+
+type AddParticipantParams struct {
+	PollID string
+	UserID string
+}
+
+func (q *Queries) AddParticipant(ctx context.Context, arg AddParticipantParams) error {
+	_, err := q.db.ExecContext(ctx, addParticipant, arg.PollID, arg.UserID)
+	return err
+}
+
 const countPollsSince = `-- name: CountPollsSince :one
 SELECT count(*) FROM polls WHERE owner_id = ? AND created_at > ?2
 `
@@ -110,7 +126,7 @@ func (q *Queries) DeleteUser(ctx context.Context, id string) error {
 }
 
 const getPoll = `-- name: GetPoll :one
-SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
+SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost
 FROM polls JOIN users ON users.id = polls.owner_id
 WHERE polls.id = ?
 `
@@ -130,6 +146,8 @@ func (q *Queries) GetPoll(ctx context.Context, id string) (GetPollRow, error) {
 		&i.Poll.VoteRule,
 		&i.Poll.Status,
 		&i.Poll.CreatedAt,
+		&i.Poll.Public,
+		&i.Poll.EntriesOpen,
 		&i.User.ID,
 		&i.User.DisplayName,
 		&i.User.SearchName,
@@ -314,7 +332,7 @@ func (q *Queries) InsertParticipant(ctx context.Context, arg InsertParticipantPa
 }
 
 const insertPoll = `-- name: InsertPoll :exec
-INSERT INTO polls (id, owner_id, title, vote_rule, status, created_at) VALUES (?, ?, ?, ?, 'voting', ?)
+INSERT INTO polls (id, owner_id, title, vote_rule, public, status, created_at) VALUES (?, ?, ?, ?, ?, 'voting', ?)
 `
 
 type InsertPollParams struct {
@@ -322,6 +340,7 @@ type InsertPollParams struct {
 	OwnerID   string
 	Title     string
 	VoteRule  string
+	Public    int64
 	CreatedAt int64
 }
 
@@ -331,6 +350,7 @@ func (q *Queries) InsertPoll(ctx context.Context, arg InsertPollParams) error {
 		arg.OwnerID,
 		arg.Title,
 		arg.VoteRule,
+		arg.Public,
 		arg.CreatedAt,
 	)
 	return err
@@ -414,7 +434,7 @@ func (q *Queries) InsertTemplate(ctx context.Context, arg InsertTemplateParams) 
 }
 
 const listAssignedPolls = `-- name: ListAssignedPolls :many
-SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
+SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        CAST(me.voted_at IS NOT NULL AS INTEGER) AS has_voted,
@@ -468,6 +488,8 @@ func (q *Queries) ListAssignedPolls(ctx context.Context, arg ListAssignedPollsPa
 			&i.Poll.VoteRule,
 			&i.Poll.Status,
 			&i.Poll.CreatedAt,
+			&i.Poll.Public,
+			&i.Poll.EntriesOpen,
 			&i.User.ID,
 			&i.User.DisplayName,
 			&i.User.SearchName,
@@ -627,7 +649,7 @@ func (q *Queries) ListOwnedPollIds(ctx context.Context, ownerID string) ([]strin
 }
 
 const listOwnedPolls = `-- name: ListOwnedPolls :many
-SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
+SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
        (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL AND p.user_id = polls.owner_id) AS has_voted,
@@ -680,6 +702,8 @@ func (q *Queries) ListOwnedPolls(ctx context.Context, arg ListOwnedPollsParams) 
 			&i.Poll.VoteRule,
 			&i.Poll.Status,
 			&i.Poll.CreatedAt,
+			&i.Poll.Public,
+			&i.Poll.EntriesOpen,
 			&i.User.ID,
 			&i.User.DisplayName,
 			&i.User.SearchName,
@@ -771,6 +795,82 @@ func (q *Queries) ListParticipations(ctx context.Context, userID string) ([]List
 	for rows.Next() {
 		var i ListParticipationsRow
 		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublicPolls = `-- name: ListPublicPolls :many
+SELECT polls.id, polls.owner_id, polls.title, polls.vote_rule, polls.status, polls.created_at, polls.public, polls.entries_open, users.id, users.display_name, users.search_name, users.avatar_url, users.ghost,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
+       CAST(0 AS INTEGER) AS has_voted,
+       spins.winner_label, spins.start_at, spins.duration_ms
+FROM polls
+JOIN users ON users.id = polls.owner_id
+LEFT JOIN spins ON spins.poll_id = polls.id
+WHERE polls.public = 1 AND polls.status = 'voting' AND polls.entries_open = 1 AND polls.id < ?1
+  AND polls.owner_id <> ?2
+  AND NOT EXISTS (SELECT 1 FROM poll_participants me WHERE me.poll_id = polls.id AND me.user_id = ?2)
+ORDER BY polls.id DESC
+LIMIT ?3
+`
+
+type ListPublicPollsParams struct {
+	Before   string
+	UserID   string
+	PageSize int64
+}
+
+type ListPublicPollsRow struct {
+	Poll             Poll
+	User             User
+	ParticipantCount int64
+	VoteCount        int64
+	HasVoted         int64
+	WinnerLabel      sql.NullString
+	StartAt          sql.NullInt64
+	DurationMs       sql.NullInt64
+}
+
+func (q *Queries) ListPublicPolls(ctx context.Context, arg ListPublicPollsParams) ([]ListPublicPollsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPublicPolls, arg.Before, arg.UserID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPublicPollsRow{}
+	for rows.Next() {
+		var i ListPublicPollsRow
+		if err := rows.Scan(
+			&i.Poll.ID,
+			&i.Poll.OwnerID,
+			&i.Poll.Title,
+			&i.Poll.VoteRule,
+			&i.Poll.Status,
+			&i.Poll.CreatedAt,
+			&i.Poll.Public,
+			&i.Poll.EntriesOpen,
+			&i.User.ID,
+			&i.User.DisplayName,
+			&i.User.SearchName,
+			&i.User.AvatarUrl,
+			&i.User.Ghost,
+			&i.ParticipantCount,
+			&i.VoteCount,
+			&i.HasVoted,
+			&i.WinnerLabel,
+			&i.StartAt,
+			&i.DurationMs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1012,6 +1112,20 @@ func (q *Queries) SearchUsers(ctx context.Context, term string) ([]User, error) 
 	return items, nil
 }
 
+const setEntriesOpen = `-- name: SetEntriesOpen :exec
+UPDATE polls SET entries_open = ? WHERE id = ?
+`
+
+type SetEntriesOpenParams struct {
+	EntriesOpen int64
+	ID          string
+}
+
+func (q *Queries) SetEntriesOpen(ctx context.Context, arg SetEntriesOpenParams) error {
+	_, err := q.db.ExecContext(ctx, setEntriesOpen, arg.EntriesOpen, arg.ID)
+	return err
+}
+
 const setPollStatus = `-- name: SetPollStatus :exec
 UPDATE polls SET status = ? WHERE id = ?
 `
@@ -1052,17 +1166,23 @@ func (q *Queries) TrimMessages(ctx context.Context, pollID string) error {
 }
 
 const updatePoll = `-- name: UpdatePoll :exec
-UPDATE polls SET title = ?, vote_rule = ? WHERE id = ?
+UPDATE polls SET title = ?, vote_rule = ?, public = ? WHERE id = ?
 `
 
 type UpdatePollParams struct {
 	Title    string
 	VoteRule string
+	Public   int64
 	ID       string
 }
 
 func (q *Queries) UpdatePoll(ctx context.Context, arg UpdatePollParams) error {
-	_, err := q.db.ExecContext(ctx, updatePoll, arg.Title, arg.VoteRule, arg.ID)
+	_, err := q.db.ExecContext(ctx, updatePoll,
+		arg.Title,
+		arg.VoteRule,
+		arg.Public,
+		arg.ID,
+	)
 	return err
 }
 

@@ -78,6 +78,7 @@ func load(ctx context.Context, q *db.Queries, id string) (api.Poll, error) {
 		Id: row.Poll.ID, Title: row.Poll.Title, Status: api.PollStatus(row.Poll.Status),
 		Owner: User(row.User), CreatedAt: row.Poll.CreatedAt,
 		Options: []api.PollOption{}, Participants: []api.Participant{},
+		Public: row.Poll.Public != 0, EntriesOpen: row.Poll.EntriesOpen != 0,
 	}
 	if err := json.Unmarshal([]byte(row.Poll.VoteRule), &poll.VoteRule); err != nil {
 		return poll, err
@@ -162,7 +163,17 @@ func View(poll api.Poll, userID string) api.Poll {
 	return poll
 }
 
-// Get zwraca pełną ankietę komuś, kto ma do niej dostęp. Dla obcych ankieta nie istnieje.
+var (
+	errJoinFirst     = &apperr.Error{Status: 403, Code: "join_first", Message: "To głosowanie jest publiczne. Dołącz, żeby oddać głos."}
+	errEntriesClosed = &apperr.Error{Status: 403, Code: "entries_closed", Message: "Do tego głosowania nie można już dołączyć."}
+)
+
+func joinable(poll api.Poll) bool {
+	return poll.Public && poll.EntriesOpen && poll.Status == api.Voting
+}
+
+// Get zwraca pełną ankietę komuś, kto ma do niej dostęp. Dla obcych prywatna ankieta nie istnieje,
+// a publiczna mówi tylko, czy można dołączyć.
 func (s *Service) Get(ctx context.Context, userID, id string) (api.Poll, error) {
 	return get(ctx, s.st.Queries, userID, id)
 }
@@ -172,10 +183,16 @@ func get(ctx context.Context, q *db.Queries, userID, id string) (api.Poll, error
 	if err != nil {
 		return poll, err
 	}
-	if poll.Owner.Id != userID && participant(poll, userID) == nil {
+	switch {
+	case poll.Owner.Id == userID || participant(poll, userID) != nil:
+		return poll, nil
+	case !poll.Public:
 		return api.Poll{}, apperr.NotFound
+	case joinable(poll):
+		return api.Poll{}, errJoinFirst
+	default:
+		return api.Poll{}, errEntriesClosed
 	}
-	return poll, nil
 }
 
 // Load czyta ankietę bez sprawdzania dostępu; dla pokoju, który sprawdził go przy wejściu.
@@ -183,16 +200,14 @@ func (s *Service) Load(ctx context.Context, id string) (api.Poll, error) {
 	return load(ctx, s.st.Queries, id)
 }
 
-func (s *Service) List(ctx context.Context, userID string, assigned, active bool, before string) (api.PollPage, error) {
+func (s *Service) List(ctx context.Context, userID string, scope api.ListPollsParamsScope, active bool, before string) (api.PollPage, error) {
 	if before == "" {
 		before = afterAll
 	}
-	var activeOnly int64
-	if active {
-		activeOnly = 1
-	}
+	activeOnly := flag(active)
 	var rows []db.ListOwnedPollsRow
-	if assigned {
+	switch scope {
+	case api.Assigned:
 		found, err := s.st.ListAssignedPolls(ctx, db.ListAssignedPollsParams{UserID: userID, Before: before, ActiveOnly: activeOnly, PageSize: pageSize + 1})
 		if err != nil {
 			return api.PollPage{}, err
@@ -200,12 +215,22 @@ func (s *Service) List(ctx context.Context, userID string, assigned, active bool
 		for _, row := range found {
 			rows = append(rows, db.ListOwnedPollsRow(row))
 		}
-	} else {
+	case api.Public:
+		found, err := s.st.ListPublicPolls(ctx, db.ListPublicPollsParams{UserID: userID, Before: before, PageSize: pageSize + 1})
+		if err != nil {
+			return api.PollPage{}, err
+		}
+		for _, row := range found {
+			rows = append(rows, db.ListOwnedPollsRow(row))
+		}
+	case api.Owned:
 		var err error
 		rows, err = s.st.ListOwnedPolls(ctx, db.ListOwnedPollsParams{UserID: userID, Before: before, ActiveOnly: activeOnly, PageSize: pageSize + 1})
 		if err != nil {
 			return api.PollPage{}, err
 		}
+	default:
+		return api.PollPage{}, apperr.Invalid("Nieznany zakres listy.")
 	}
 
 	page := api.PollPage{Items: []api.PollSummary{}}
@@ -217,7 +242,7 @@ func (s *Service) List(ctx context.Context, userID string, assigned, active bool
 		item := api.PollSummary{
 			Id: row.Poll.ID, Title: row.Poll.Title, Status: api.PollStatus(row.Poll.Status), Owner: User(row.User),
 			CreatedAt: row.Poll.CreatedAt, ParticipantCount: int(row.ParticipantCount), VoteCount: int(row.VoteCount),
-			HasVoted: row.HasVoted != 0,
+			HasVoted: row.HasVoted != 0, Public: row.Poll.Public != 0,
 		}
 		if row.WinnerLabel.Valid && row.StartAt.Int64+row.DurationMs.Int64 <= s.now().UnixMilli() {
 			item.Winner = &row.WinnerLabel.String
@@ -243,7 +268,7 @@ func (s *Service) Create(ctx context.Context, userID string, in api.PollInput) (
 			return apperr.Conflict("too_many_polls", fmt.Sprintf("Możesz utworzyć najwyżej %d ankiet na dobę.", maxPollsPerDay))
 		}
 		err = q.InsertPoll(ctx, db.InsertPollParams{
-			ID: id, OwnerID: userID, Title: in.Title, VoteRule: toJSON(in.VoteRule), CreatedAt: s.now().UnixMilli(),
+			ID: id, OwnerID: userID, Title: in.Title, VoteRule: toJSON(in.VoteRule), Public: flag(in.Public), CreatedAt: s.now().UnixMilli(),
 		})
 		if err != nil {
 			return err
@@ -348,7 +373,7 @@ func (s *Service) Update(ctx context.Context, userID, id string, in api.PollInpu
 		if poll.Status != api.Voting || anyVotes(poll) {
 			return apperr.Conflict("already_started", "Ktoś już zagłosował, więc ankiety nie można zmienić.")
 		}
-		if err := q.UpdatePoll(ctx, db.UpdatePollParams{Title: in.Title, VoteRule: toJSON(in.VoteRule), ID: id}); err != nil {
+		if err := q.UpdatePoll(ctx, db.UpdatePollParams{Title: in.Title, VoteRule: toJSON(in.VoteRule), Public: flag(in.Public), ID: id}); err != nil {
 			return err
 		}
 		if err := q.DeleteOptions(ctx, id); err != nil {
@@ -407,6 +432,50 @@ func (s *Service) Vote(ctx context.Context, user api.User, id string, optionIDs 
 		return q.MarkVoted(ctx, db.MarkVotedParams{
 			VotedAt: sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}, PollID: id, UserID: user.Id,
 		})
+	})
+}
+
+// Join dopisuje do głosujących osobę, która sama dołącza do publicznej ankiety.
+func (s *Service) Join(ctx context.Context, userID, id string) (api.Poll, error) {
+	var poll api.Poll
+	err := s.st.Tx(ctx, func(q *db.Queries) error {
+		var err error
+		if poll, err = load(ctx, q, id); err != nil {
+			return err
+		}
+		switch {
+		case participant(poll, userID) != nil: // np. drugie kliknięcie
+			return nil
+		case !poll.Public:
+			return apperr.NotFound
+		case !joinable(poll):
+			return errEntriesClosed
+		case len(poll.Participants) >= maxParticipants:
+			return apperr.Conflict("poll_full", "W tym głosowaniu nie ma już wolnych miejsc.")
+		}
+		if err := q.AddParticipant(ctx, db.AddParticipantParams{PollID: id, UserID: userID}); err != nil {
+			return err
+		}
+		poll, err = load(ctx, q, id)
+		return err
+	})
+	if err != nil {
+		return api.Poll{}, err
+	}
+	s.Room.Changed(id)
+	return poll, nil
+}
+
+// SetEntries blokuje albo odblokowuje dołączanie do publicznej ankiety.
+func (s *Service) SetEntries(ctx context.Context, userID, id string, open bool) (api.Poll, error) {
+	return s.changeOwned(ctx, userID, id, func(q *db.Queries, poll api.Poll) error {
+		if !poll.Public {
+			return apperr.Conflict("not_public", "Do prywatnej ankiety i tak nikt nie może sam dołączyć.")
+		}
+		if poll.Status != api.Voting {
+			return apperr.Conflict("voting_closed", "Głosowanie jest już zamknięte.")
+		}
+		return q.SetEntriesOpen(ctx, db.SetEntriesOpenParams{EntriesOpen: flag(open), ID: id})
 	})
 }
 
@@ -520,6 +589,13 @@ func draw(poll api.Poll, now time.Time) (api.Spin, string, error) {
 		spin.Slices = append(spin.Slices, api.Slice{OptionId: o.Id, Label: o.Label, Kind: o.Kind, Weight: weight})
 	}
 	return spin, byID[spin.WinnerOptionId].Label, nil
+}
+
+func flag(on bool) int64 {
+	if on {
+		return 1
+	}
+	return 0
 }
 
 func toJSON(v any) string {

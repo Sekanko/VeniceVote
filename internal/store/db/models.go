@@ -17,12 +17,14 @@ type Message struct {
 }
 
 type Poll struct {
-	ID        string
-	OwnerID   string
-	Title     string
-	VoteRule  string
-	Status    string
-	CreatedAt int64
+	ID          string
+	OwnerID     string
+	Title       string
+	VoteRule    string
+	Status      string
+	CreatedAt   int64
+	Public      int64
+	EntriesOpen int64
 }
 
 type PollOption struct {

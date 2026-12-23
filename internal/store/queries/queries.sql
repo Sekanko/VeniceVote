@@ -45,13 +45,16 @@ DELETE FROM sessions WHERE token_hash = ?;
 DELETE FROM sessions WHERE expires_at <= ?;
 
 -- name: InsertPoll :exec
-INSERT INTO polls (id, owner_id, title, vote_rule, status, created_at) VALUES (?, ?, ?, ?, 'voting', ?);
+INSERT INTO polls (id, owner_id, title, vote_rule, public, status, created_at) VALUES (?, ?, ?, ?, ?, 'voting', ?);
 
 -- name: CountPollsSince :one
 SELECT count(*) FROM polls WHERE owner_id = ? AND created_at > sqlc.arg(since);
 
 -- name: UpdatePoll :exec
-UPDATE polls SET title = ?, vote_rule = ? WHERE id = ?;
+UPDATE polls SET title = ?, vote_rule = ?, public = ? WHERE id = ?;
+
+-- name: SetEntriesOpen :exec
+UPDATE polls SET entries_open = ? WHERE id = ?;
 
 -- name: SetPollStatus :exec
 UPDATE polls SET status = ? WHERE id = ?;
@@ -72,6 +75,11 @@ SELECT * FROM poll_options WHERE poll_id = ? ORDER BY position;
 
 -- name: InsertParticipant :exec
 INSERT INTO poll_participants (poll_id, user_id, position, vote_rule) VALUES (?, ?, ?, ?);
+
+-- name: AddParticipant :exec
+INSERT INTO poll_participants (poll_id, user_id, position)
+SELECT sqlc.arg(poll_id), sqlc.arg(user_id), coalesce(max(p.position), -1) + 1
+FROM poll_participants p WHERE p.poll_id = sqlc.arg(poll_id);
 
 -- name: DeleteParticipants :exec
 DELETE FROM poll_participants WHERE poll_id = ?;
@@ -116,6 +124,21 @@ JOIN users ON users.id = polls.owner_id
 LEFT JOIN spins ON spins.poll_id = polls.id
 WHERE me.user_id = sqlc.arg(user_id) AND polls.id < sqlc.arg(before)
   AND (CAST(sqlc.arg(active_only) AS INTEGER) = 0 OR polls.status IN ('voting', 'closed'))
+ORDER BY polls.id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListPublicPolls :many
+SELECT sqlc.embed(polls), sqlc.embed(users),
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id) AS participant_count,
+       (SELECT count(*) FROM poll_participants p WHERE p.poll_id = polls.id AND p.voted_at IS NOT NULL) AS vote_count,
+       CAST(0 AS INTEGER) AS has_voted,
+       spins.winner_label, spins.start_at, spins.duration_ms
+FROM polls
+JOIN users ON users.id = polls.owner_id
+LEFT JOIN spins ON spins.poll_id = polls.id
+WHERE polls.public = 1 AND polls.status = 'voting' AND polls.entries_open = 1 AND polls.id < sqlc.arg(before)
+  AND polls.owner_id <> sqlc.arg(user_id)
+  AND NOT EXISTS (SELECT 1 FROM poll_participants me WHERE me.poll_id = polls.id AND me.user_id = sqlc.arg(user_id))
 ORDER BY polls.id DESC
 LIMIT sqlc.arg(page_size);
 

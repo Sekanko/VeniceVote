@@ -63,15 +63,7 @@ func (h *rest) ListPolls(ctx context.Context, r api.ListPollsRequestObject) (api
 	if r.Params.Before != nil {
 		before = *r.Params.Before
 	}
-	var assigned bool
-	switch r.Params.Scope {
-	case api.Assigned:
-		assigned = true
-	case api.Owned:
-	default:
-		return nil, apperr.Invalid("Nieznany zakres listy.")
-	}
-	page, err := h.polls.List(ctx, me(ctx).Id, assigned, r.Params.Active != nil && *r.Params.Active, before)
+	page, err := h.polls.List(ctx, me(ctx).Id, r.Params.Scope, r.Params.Active != nil && *r.Params.Active, before)
 	return api.ListPolls200JSONResponse(page), err
 }
 
@@ -93,6 +85,16 @@ func (h *rest) UpdatePoll(ctx context.Context, r api.UpdatePollRequestObject) (a
 func (h *rest) Vote(ctx context.Context, r api.VoteRequestObject) (api.VoteResponseObject, error) {
 	poll, err := h.polls.Vote(ctx, me(ctx), r.Id, r.Body.OptionIds)
 	return api.Vote200JSONResponse(polls.View(poll, me(ctx).Id)), err
+}
+
+func (h *rest) JoinPoll(ctx context.Context, r api.JoinPollRequestObject) (api.JoinPollResponseObject, error) {
+	poll, err := h.polls.Join(ctx, me(ctx).Id, r.Id)
+	return api.JoinPoll200JSONResponse(polls.View(poll, me(ctx).Id)), err
+}
+
+func (h *rest) SetEntries(ctx context.Context, r api.SetEntriesRequestObject) (api.SetEntriesResponseObject, error) {
+	poll, err := h.polls.SetEntries(ctx, me(ctx).Id, r.Id, r.Body.Open)
+	return api.SetEntries200JSONResponse(polls.View(poll, me(ctx).Id)), err
 }
 
 func (h *rest) ClosePoll(ctx context.Context, r api.ClosePollRequestObject) (api.ClosePollResponseObject, error) {

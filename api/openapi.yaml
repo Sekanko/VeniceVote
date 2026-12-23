@@ -101,7 +101,8 @@ paths:
           required: true
           schema:
             type: string
-            enum: [owned, assigned]
+            enum: [owned, assigned, public]
+          description: "`public` to cudze publiczne ankiety, do których można jeszcze dołączyć"
         - name: active
           in: query
           description: Tylko ankiety, które czekają na głosy albo na koło
@@ -175,6 +176,40 @@ paths:
       responses:
         "200":
           description: Głos przyjęty
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/join:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: joinPoll
+      tags: [polls]
+      description: |
+        Dołącza pytającego do głosujących. Tylko ankieta publiczna, z otwartymi zapisami, przed startem koła.
+      responses:
+        "200":
+          description: Dołączono
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/entries:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      operationId: setEntries
+      tags: [polls]
+      description: Właściciel blokuje albo odblokowuje dołączanie do publicznej ankiety.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EntriesInput" }
+      responses:
+        "200":
+          description: Zapisano
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Poll" }
@@ -390,6 +425,15 @@ components:
         participants:
           type: array
           items: { $ref: "#/components/schemas/ParticipantInput" }
+        public:
+          type: boolean
+          x-go-type-skip-optional-pointer: true
+          description: Każdy zalogowany może dołączyć; brak pola oznacza ankietę prywatną
+    EntriesInput:
+      type: object
+      required: [open]
+      properties:
+        open: { type: boolean }
     VoteInput:
       type: object
       required: [optionIds]
@@ -450,7 +494,7 @@ components:
         durationMs: { type: integer, format: int64 }
     Poll:
       type: object
-      required: [id, title, status, owner, createdAt, options, voteRule, participants]
+      required: [id, title, status, owner, createdAt, options, voteRule, participants, public, entriesOpen]
       properties:
         id: { type: string }
         title: { type: string }
@@ -464,10 +508,14 @@ components:
         participants:
           type: array
           items: { $ref: "#/components/schemas/Participant" }
+        public: { type: boolean }
+        entriesOpen:
+          type: boolean
+          description: Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
         spin: { $ref: "#/components/schemas/Spin" }
     PollSummary:
       type: object
-      required: [id, title, status, owner, createdAt, participantCount, voteCount, hasVoted]
+      required: [id, title, status, owner, createdAt, participantCount, voteCount, hasVoted, public]
       properties:
         id: { type: string }
         title: { type: string }
@@ -477,6 +525,7 @@ components:
         participantCount: { type: integer }
         voteCount: { type: integer }
         hasVoted: { type: boolean }
+        public: { type: boolean }
         winner:
           type: string
           description: Etykieta wylosowanej opcji, dopiero po zatrzymaniu koła

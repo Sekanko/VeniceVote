@@ -34,7 +34,7 @@ func text(value, what string, limit int) (string, error) {
 
 // normalize sprawdza ankietę i zwraca ją uporządkowaną. Szablon może nie mieć tytułu ani osób.
 func normalize(in api.PollInput, template bool) (api.PollInput, error) {
-	out := api.PollInput{Options: []api.OptionInput{}, Participants: []api.ParticipantInput{}}
+	out := api.PollInput{Options: []api.OptionInput{}, Participants: []api.ParticipantInput{}, Public: in.Public}
 	var err error
 	if !template || strings.TrimSpace(in.Title) != "" {
 		if out.Title, err = text(in.Title, "tytuł", maxTitle); err != nil {
@@ -105,7 +105,7 @@ func normalize(in api.PollInput, template bool) (api.PollInput, error) {
 		}
 		out.Participants = append(out.Participants, clean)
 	}
-	if len(out.Participants) == 0 && !template {
+	if len(out.Participants) == 0 && !template && !in.Public {
 		return out, apperr.Invalid("Przypisz co najmniej jedną osobę.")
 	}
 	return out, nil

@@ -197,6 +197,7 @@ func (e ServerSnapshotType) Valid() bool {
 const (
 	Assigned ListPollsParamsScope = "assigned"
 	Owned    ListPollsParamsScope = "owned"
+	Public   ListPollsParamsScope = "public"
 )
 
 // Valid indicates whether the value is a known member of the ListPollsParamsScope enum.
@@ -205,6 +206,8 @@ func (e ListPollsParamsScope) Valid() bool {
 	case Assigned:
 		return true
 	case Owned:
+		return true
+	case Public:
 		return true
 	default:
 		return false
@@ -250,6 +253,11 @@ type ClientReady struct {
 
 // ClientReadyType defines model for ClientReady.Type.
 type ClientReadyType string
+
+// EntriesInput defines model for EntriesInput.
+type EntriesInput struct {
+	Open bool `json:"open"`
+}
 
 // Error defines model for Error.
 type Error struct {
@@ -306,11 +314,15 @@ type ParticipantInput struct {
 
 // Poll defines model for Poll.
 type Poll struct {
-	CreatedAt    int64         `json:"createdAt"`
+	CreatedAt int64 `json:"createdAt"`
+
+	// EntriesOpen Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
+	EntriesOpen  bool          `json:"entriesOpen"`
 	Id           string        `json:"id"`
 	Options      []PollOption  `json:"options"`
 	Owner        User          `json:"owner"`
 	Participants []Participant `json:"participants"`
+	Public       bool          `json:"public"`
 
 	// Spin Wycinki leżą zgodnie z ruchem wskazówek zegara od godziny 12, tam też jest wskaźnik.
 	// Koło obraca się od 0 do `targetAngle` radianów zgodnie z ruchem wskazówek.
@@ -327,6 +339,9 @@ type Poll struct {
 type PollInput struct {
 	Options      []OptionInput      `json:"options"`
 	Participants []ParticipantInput `json:"participants"`
+
+	// Public Każdy zalogowany może dołączyć; brak pola oznacza ankietę prywatną
+	Public bool `json:"public,omitempty"`
 
 	// Title W ankiecie wymagany, w szablonie może być pusty
 	Title string `json:"title"`
@@ -360,6 +375,7 @@ type PollSummary struct {
 	Id               string     `json:"id"`
 	Owner            User       `json:"owner"`
 	ParticipantCount int        `json:"participantCount"`
+	Public           bool       `json:"public"`
 	Status           PollStatus `json:"status"`
 	Title            string     `json:"title"`
 	VoteCount        int        `json:"voteCount"`
@@ -503,6 +519,7 @@ type Id = string
 
 // ListPollsParams defines parameters for ListPolls.
 type ListPollsParams struct {
+	// Scope `public` to cudze publiczne ankiety, do których można jeszcze dołączyć
 	Scope ListPollsParamsScope `form:"scope" json:"scope"`
 
 	// Active Tylko ankiety, które czekają na głosy albo na koło
@@ -525,6 +542,9 @@ type CreatePollJSONRequestBody = PollInput
 
 // UpdatePollJSONRequestBody defines body for UpdatePoll for application/json ContentType.
 type UpdatePollJSONRequestBody = PollInput
+
+// SetEntriesJSONRequestBody defines body for SetEntries for application/json ContentType.
+type SetEntriesJSONRequestBody = EntriesInput
 
 // VoteJSONRequestBody defines body for Vote for application/json ContentType.
 type VoteJSONRequestBody = VoteInput
@@ -944,6 +964,12 @@ type ServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(w http.ResponseWriter, r *http.Request, id Id)
 
+	// (PUT /api/polls/{id}/entries)
+	SetEntries(w http.ResponseWriter, r *http.Request, id Id)
+
+	// (POST /api/polls/{id}/join)
+	JoinPoll(w http.ResponseWriter, r *http.Request, id Id)
+
 	// (POST /api/polls/{id}/spin)
 	SpinPoll(w http.ResponseWriter, r *http.Request, id Id)
 
@@ -1174,6 +1200,58 @@ func (siw *ServerInterfaceWrapper) ClosePoll(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ClosePoll(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetEntries operation middleware
+func (siw *ServerInterfaceWrapper) SetEntries(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetEntries(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// JoinPoll operation middleware
+func (siw *ServerInterfaceWrapper) JoinPoll(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.JoinPoll(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1502,6 +1580,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/polls/{id}", wrapper.GetPoll)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/polls/{id}", wrapper.UpdatePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/vote", wrapper.Vote)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/join", wrapper.JoinPoll)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/api/polls/{id}/entries", wrapper.SetEntries)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/close", wrapper.ClosePoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/spin", wrapper.SpinPoll)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/polls/{id}/cancel", wrapper.CancelPoll)
@@ -1799,6 +1879,85 @@ type ClosePolldefaultJSONResponse struct {
 }
 
 func (response ClosePolldefaultJSONResponse) VisitClosePollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetEntriesRequestObject struct {
+	Id   Id `json:"id"`
+	Body *SetEntriesJSONRequestBody
+}
+
+type SetEntriesResponseObject interface {
+	VisitSetEntriesResponse(w http.ResponseWriter) error
+}
+
+type SetEntries200JSONResponse Poll
+
+func (response SetEntries200JSONResponse) VisitSetEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetEntriesdefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response SetEntriesdefaultJSONResponse) VisitSetEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type JoinPollRequestObject struct {
+	Id Id `json:"id"`
+}
+
+type JoinPollResponseObject interface {
+	VisitJoinPollResponse(w http.ResponseWriter) error
+}
+
+type JoinPoll200JSONResponse Poll
+
+func (response JoinPoll200JSONResponse) VisitJoinPollResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type JoinPolldefaultJSONResponse struct {
+	Body       Error
+	StatusCode int
+}
+
+func (response JoinPolldefaultJSONResponse) VisitJoinPollResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -2144,6 +2303,12 @@ type StrictServerInterface interface {
 	// (POST /api/polls/{id}/close)
 	ClosePoll(ctx context.Context, request ClosePollRequestObject) (ClosePollResponseObject, error)
 
+	// (PUT /api/polls/{id}/entries)
+	SetEntries(ctx context.Context, request SetEntriesRequestObject) (SetEntriesResponseObject, error)
+
+	// (POST /api/polls/{id}/join)
+	JoinPoll(ctx context.Context, request JoinPollRequestObject) (JoinPollResponseObject, error)
+
 	// (POST /api/polls/{id}/spin)
 	SpinPoll(ctx context.Context, request SpinPollRequestObject) (SpinPollResponseObject, error)
 
@@ -2420,6 +2585,65 @@ func (sh *strictHandler) ClosePoll(w http.ResponseWriter, r *http.Request, id Id
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ClosePollResponseObject); ok {
 		if err := validResponse.VisitClosePollResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetEntries operation middleware
+func (sh *strictHandler) SetEntries(w http.ResponseWriter, r *http.Request, id Id) {
+	var request SetEntriesRequestObject
+
+	request.Id = id
+
+	var body SetEntriesJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetEntries(ctx, request.(SetEntriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetEntries")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetEntriesResponseObject); ok {
+		if err := validResponse.VisitSetEntriesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// JoinPoll operation middleware
+func (sh *strictHandler) JoinPoll(w http.ResponseWriter, r *http.Request, id Id) {
+	var request JoinPollRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.JoinPoll(ctx, request.(JoinPollRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "JoinPoll")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(JoinPollResponseObject); ok {
+		if err := validResponse.VisitJoinPollResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
