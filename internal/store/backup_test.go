@@ -46,6 +46,22 @@ func TestErasedAccountsStayErasedAfterRestore(t *testing.T) {
 		}
 	}
 
+	// Urwany wpis nie może przeszkodzić ani w następnym zapisie, ani w odczycie.
+	torn, err := os.OpenFile(live.ErasedLog, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := torn.WriteString(`{"userId":"cel`); err != nil {
+		t.Fatal(err)
+	}
+	torn.Close()
+	if _, err := live.EraseUser(t.Context(), "celina", "j2", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := live.readErasures(); err != nil || len(list) != 2 || list[1].UserID != "celina" {
+		t.Fatalf("lista po urwanym wpisie: %+v, %v", list, err)
+	}
+
 	restored := open(filepath.Join(dir, "venicevote-2026-12-10.db"))
 	if n := count(restored); n != 2 {
 		t.Fatalf("kopia ma %d osób", n)

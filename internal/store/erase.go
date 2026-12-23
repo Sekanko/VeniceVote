@@ -61,11 +61,18 @@ func (s *Store) erase(ctx context.Context, userID, jti string, now time.Time) ([
 	if err != nil {
 		return nil, err
 	}
-	// secure_delete zeruje dane w bazie, ale stare strony zostają w pliku WAL do jego skrócenia.
-	if _, err := s.DB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		slog.Warn("nie udało się skrócić WAL po usunięciu konta", "err", err)
-	}
+	s.truncateWAL(ctx)
 	return changed, nil
+}
+
+// truncateWAL: secure_delete zeruje dane w bazie, ale stare strony zostają w pliku WAL do jego skrócenia.
+// Trwający odczyt może na to nie pozwolić, dlatego KeepBackups ponawia próbę co godzinę.
+func (s *Store) truncateWAL(ctx context.Context) {
+	var busy, pages, moved int
+	err := s.DB.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &moved)
+	if err != nil || busy != 0 {
+		slog.Warn("nie udało się skrócić WAL, ponowię w ciągu godziny", "err", err)
+	}
 }
 
 // forgetInTemplates wykreśla osobę z cudzych szablonów.

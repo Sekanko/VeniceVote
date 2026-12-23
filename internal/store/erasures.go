@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"time"
 )
@@ -34,7 +34,8 @@ func (s *Store) logErasure(e erasure) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(line, '\n'))
+	// Nowy wiersz także przed wpisem: poprzedni mógł zostać urwany, np. przez brak miejsca na dysku.
+	_, err = file.Write(append(append([]byte{'\n'}, line...), '\n'))
 	return errors.Join(err, file.Sync(), file.Close())
 }
 
@@ -98,9 +99,14 @@ func (s *Store) readErasures() ([]erasure, error) {
 	var erasures []erasure
 	lines := bufio.NewScanner(bytes.NewReader(raw))
 	for lines.Scan() {
+		if len(lines.Bytes()) == 0 {
+			continue
+		}
 		var e erasure
 		if err := json.Unmarshal(lines.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("lista usuniętych kont %s: %w", s.ErasedLog, err)
+			// Urwany wpis nie może zatrzymać serwera. Zapis zgłosił wtedy błąd, więc SekankoAuth go ponowił.
+			slog.Error("pomijam uszkodzony wpis na liście usuniętych kont", "plik", s.ErasedLog, "err", err)
+			continue
 		}
 		erasures = append(erasures, e)
 	}

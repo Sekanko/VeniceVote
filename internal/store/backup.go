@@ -22,6 +22,7 @@ func (s *Store) KeepBackups(ctx context.Context, dir string, days int) {
 		if err := s.Backup(ctx, dir, days, time.Now()); err != nil && ctx.Err() == nil {
 			slog.Error("kopia zapasowa nie powstała", "err", err)
 		}
+		s.truncateWAL(ctx)
 		select {
 		case <-ctx.Done():
 			return
