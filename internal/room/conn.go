@@ -30,8 +30,11 @@ const (
 
 	// maxPending: tyle bajtów może czekać na jedną kartę. Stan pokoju z pełnym czatem ma do ok. 0,7 MB.
 	maxPending = 1 << 20
-	// maxAllPending: gdy tyle czeka na wszystkich, rozłączamy tych, którzy mają zaległości. Kontener ma 96 MB.
-	maxAllPending = 16 << 20
+	// maxAllPending: gdy tyle czeka na wszystkich, rozłączamy tych, którzy mają zaległości. Kontener ma 128 MB.
+	maxAllPending = 10 << 20
+	// hardAllPending: powyżej tego nikt nie dostaje nowych danych, nawet stanu pokoju po wejściu. Tyle uzbiera
+	// tylko atak z wielu kont; przeglądarki łączą się wtedy ponownie same.
+	hardAllPending = 2 * maxAllPending
 )
 
 // conn to jedna karta przeglądarki.
@@ -225,8 +228,9 @@ func encode(message any) ([]byte, error) {
 func (c *conn) enqueue(raw []byte) {
 	size := int64(len(raw))
 	mine, all := c.pending.Add(size), c.all.Add(size)
-	// Pierwsza czekająca wiadomość przechodzi zawsze, więc cudze zaległości nie rozłączą sprawnej karty.
-	if behind := mine > size; behind && (mine > maxPending || all > maxAllPending) {
+	// Pierwszej czekającej wiadomości nie zatrzymują cudze zaległości, dopóki nie zagrożą całej aplikacji.
+	behind := mine > size
+	if all > hardAllPending || behind && (mine > maxPending || all > maxAllPending) {
 		c.sent(size)
 		c.cancel()
 		return

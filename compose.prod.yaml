@@ -20,7 +20,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    mem_limit: 96m
+    mem_limit: 128m # zwykle wystarcza 30–45 MB, reszta to zapas na atak
     pids_limit: 128
     stop_grace_period: 15s
     logging:

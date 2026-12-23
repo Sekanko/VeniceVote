@@ -44,6 +44,13 @@ func TestSharedLimitDropsOnlyThoseBehind(t *testing.T) {
 	if quickCtx.Err() != nil || slowCtx.Err() == nil {
 		t.Errorf("rozłączona sprawna: %v, rozłączona z zaległościami: %v", quickCtx.Err() != nil, slowCtx.Err() != nil)
 	}
+
+	all.Add(hardAllPending - maxAllPending)
+	next, nextCtx := waiting(&all)
+	next.enqueue([]byte("x"))
+	if nextCtx.Err() == nil {
+		t.Error("twardy limit przepuścił kolejną kartę")
+	}
 }
 
 func TestSentMessagesLeaveTheAccount(t *testing.T) {

@@ -121,10 +121,11 @@ func clientIP(r *http.Request) string {
 const (
 	// maxWait jest krótsze niż limit przeglądarki (10 s), żeby zdążyła dostać odpowiedź.
 	maxWait = 8 * time.Second
-	// maxHeavy: tyle ciężkich odpowiedzi powstaje naraz w całej aplikacji. Kontener ma 96 MB.
-	maxHeavy = 4
-	// heavyWrite: kto odbiera ciężką odpowiedź wolniej, zwalnia miejsce innym.
-	heavyWrite = 10 * time.Second
+	// maxHeavy: tyle ciężkich odpowiedzi powstaje naraz w całej aplikacji. Kontener ma 128 MB.
+	maxHeavy = 2
+	// heavyWrite: kto odbiera ciężką odpowiedź wolniej, zwalnia miejsce innym. Dużo krótsze niż maxWait, żeby kilka
+	// takich osób nie odcięło reszty.
+	heavyWrite = 2 * time.Second
 )
 
 func userID(r *http.Request) string { return auth.FromContext(r.Context()).User.ID }
