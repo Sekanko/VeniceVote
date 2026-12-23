@@ -35,6 +35,8 @@ const (
 	maxGuilds   = 20
 	connectTTL  = 10 * time.Minute
 	channelsTTL = 10 * time.Second
+	// listPatience jest krótsze niż limit przeglądarki (10 s), żeby zdążyła dostać listę z opisem kłopotu.
+	listPatience = 5 * time.Second
 	// maxAttempts: przy awarii Discorda próbujemy po 30 s, 1, 2 i 4 minutach, potem zostaje przycisk w pokoju.
 	maxAttempts = 5
 	firstRetry  = 30 * time.Second
@@ -161,6 +163,8 @@ func (s *Service) List(ctx context.Context, userID string) (api.Discord, error) 
 		return out, err
 	}
 	out.Servers = make([]api.DiscordServer, len(guilds))
+	ctx, cancel := context.WithTimeout(ctx, listPatience)
+	defer cancel()
 	var wait sync.WaitGroup
 	for i, g := range guilds {
 		wait.Go(func() {
