@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: VeniceVote API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Kontrakt między backendem a klientami (web, w przyszłości mobile).
     Uwierzytelnienie: ciasteczko sesji albo `Authorization: Bearer <token sesji>`.
@@ -260,9 +260,65 @@ paths:
       tags: [polls]
       description: |
         Dołącza pytającego do głosujących. Tylko ankieta publiczna, z otwartymi zapisami, przed startem koła.
+        Właściciel i obserwator mogą to zrobić w każdej ankiecie, ale tylko do pierwszego głosu.
       responses:
         "200":
           description: Dołączono
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/participants:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: invitePerson
+      tags: [polls]
+      description: Właściciel zaprasza kolejną osobę, dopóki trwa głosowanie, także po pierwszych głosach.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InviteInput" }
+      responses:
+        "200":
+          description: Zaproszono albo ta osoba już była wśród głosujących
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/invites/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: acceptInvite
+      tags: [polls]
+      description: |
+        Dołącza pytającego do głosujących na podstawie linku z zaproszeniem, także do ankiety prywatnej. Tylko
+        przy otwartych zapisach i przed startem koła. Kto już ma dostęp do ankiety, po prostu ją dostaje.
+      responses:
+        "200":
+          description: Ankieta, do której prowadzi link
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Poll" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/polls/{id}/observe:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: observePoll
+      tags: [polls]
+      description: |
+        Pytający zostaje obserwatorem: widzi pokój i głosy, ale nie głosuje i nie liczy się do frekwencji. Dla
+        zaproszonych przed oddaniem głosu, a w ankiecie publicznej dla każdego. Wrócić do głosujących można
+        przez `join`, dopóki nikt nie zagłosował.
+      responses:
+        "200":
+          description: Pytający obserwuje
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Poll" }
@@ -284,7 +340,7 @@ paths:
     put:
       operationId: setEntries
       tags: [polls]
-      description: Właściciel blokuje albo odblokowuje dołączanie do publicznej ankiety.
+      description: Właściciel blokuje albo odblokowuje dołączanie do publicznej ankiety i z linku z zaproszeniem.
       requestBody:
         required: true
         content:
@@ -658,7 +714,6 @@ components:
           items: { $ref: "#/components/schemas/ParticipantInput" }
         public:
           type: boolean
-          x-go-type-skip-optional-pointer: true
           description: Każdy zalogowany może dołączyć; brak pola oznacza ankietę prywatną
         discord:
           $ref: "#/components/schemas/DiscordTarget"
@@ -675,7 +730,6 @@ components:
         message:
           type: string
           maxLength: 1000
-          x-go-type-skip-optional-pointer: true
           description: |
             Własna treść; pusta oznacza `defaultMessage`. Pola w nawiasach klamrowych zamieniają się na dane:
             `{pytanie}`, `{wynik}`, `{udział}`, `{frekwencja}`, `{koło}`, `{link}`.
@@ -737,6 +791,11 @@ components:
         servers:
           type: array
           items: { $ref: "#/components/schemas/DiscordServer" }
+    InviteInput:
+      type: object
+      required: [userId]
+      properties:
+        userId: { type: string }
     EntriesInput:
       type: object
       required: [open]
@@ -802,7 +861,7 @@ components:
         durationMs: { type: integer, format: int64 }
     Poll:
       type: object
-      required: [id, title, status, owner, createdAt, options, voteRule, participants, eligibleCount, public, entriesOpen, resultOnDiscord]
+      required: [id, title, status, owner, createdAt, options, voteRule, participants, observers, eligibleCount, public, entriesOpen, resultOnDiscord]
       properties:
         id: { type: string }
         title: { type: string }
@@ -816,13 +875,21 @@ components:
         participants:
           type: array
           items: { $ref: "#/components/schemas/Participant" }
+        observers:
+          type: array
+          description: Kto obserwuje bez głosowania; nie ma tu właściciela, który nie głosuje
+          items: { $ref: "#/components/schemas/User" }
         eligibleCount:
           type: integer
           description: Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
         public: { type: boolean }
         entriesOpen:
           type: boolean
-          description: Ma znaczenie tylko w ankiecie publicznej, dopóki trwa głosowanie
+          description: Czy można samemu dołączyć (do publicznej ankiety albo z linku), dopóki trwa głosowanie
+        inviteToken:
+          type: string
+          description: |
+            Tajna część linku z zaproszeniem: `/invite/{inviteToken}`. W prywatnej ankiecie widzi ją tylko właściciel.
         declined:
           type: array
           description: Kto odrzucił zaproszenie; widzi to tylko właściciel
@@ -835,7 +902,7 @@ components:
         spin: { $ref: "#/components/schemas/Spin" }
     PollSummary:
       type: object
-      required: [id, title, status, owner, createdAt, participantCount, eligibleCount, voteCount, hasVoted, public]
+      required: [id, title, status, owner, createdAt, participantCount, eligibleCount, voteCount, hasVoted, observing, public]
       properties:
         id: { type: string }
         title: { type: string }
@@ -848,6 +915,9 @@ components:
           description: Uprawnieni do głosowania, razem z tymi, którzy odrzucili zaproszenie; podstawa frekwencji
         voteCount: { type: integer }
         hasVoted: { type: boolean }
+        observing:
+          type: boolean
+          description: Pytający tylko obserwuje; ma znaczenie na liście `assigned`
         public: { type: boolean }
         winner:
           type: string

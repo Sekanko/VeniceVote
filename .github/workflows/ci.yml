@@ -16,13 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-python@v5
         with:
-          go-version-file: go.mod
-      - run: make vet
+          python-version: "3.13"
+      - run: make lint
       - run: make test
-      - name: Wygenerowany kod jest aktualny
-        run: make generate && git diff --exit-code
-      - run: CGO_ENABLED=0 go build ./...
       - name: Znane podatności w zależnościach
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: pipx run pip-audit==2.10.1 -r requirements.txt
+      - name: Obraz startuje, odpowiada i zapisuje kopię bazy
+        run: |
+          install -d -m 777 backups
+          sed -e 's/^AUTH_CLIENT_ID=.*/AUTH_CLIENT_ID=ci/' -e 's/^AUTH_CLIENT_SECRET=.*/AUTH_CLIENT_SECRET=ci/' \
+            -e "s/^SECRET_KEY=.*/SECRET_KEY=$(openssl rand -hex 32)/" -e 's/^SMTP_HOST=.*/SMTP_HOST=localhost/' \
+            .env.example > .env
+          docker compose -f compose.prod.yaml up --build --wait
+          curl --fail --silent --show-error http://127.0.0.1:8082/api/health
+          ls backups/venicevote-*.db

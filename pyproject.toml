@@ -1,0 +1,17 @@
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF006"]
+
+[tool.ruff.lint.per-file-ignores]
+"{dev,tests}/**" = ["ASYNC110"] # flagi przestawia inny wątek, więc asyncio.Event nie wystarczy
+
+[tool.mypy]
+strict = true
+files = ["venicevote", "dev"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -n 4"

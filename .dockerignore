@@ -1,7 +1,4 @@
-.git
-.github
-.env*
-.omc
-data
-backups
-bin
+*
+!requirements.txt
+!venicevote
+**/__pycache__

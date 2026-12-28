@@ -1,10 +1,12 @@
 # VeniceVote: backend
 
-API i pokoje na żywo dla VeniceVote: ankiety, w których głosy graczy tworzą koło fortuny. Jeden
-program w Go z bazą SQLite w tym samym procesie. Interfejs jest w osobnym repozytorium
-`VeniceVote-frontend`, a logowanie zapewnia SekankoAuth.
+API i pokoje na żywo dla VeniceVote: ankiety, w których głosy graczy tworzą koło fortuny. Aplikacja w Pythonie
+(FastAPI) z bazą SQLite w tym samym procesie. Interfejs jest w osobnym repozytorium `VeniceVote-frontend`,
+a logowanie zapewnia SekankoAuth.
 
 ## Uruchomienie lokalne
+
+Potrzebny jest Python 3.13. Biblioteki instalują się same przy pierwszym poleceniu, w folderze `.venv`.
 
 ```bash
 make auth
@@ -14,41 +16,89 @@ make auth
 make run
 ```
 
-Pierwsze polecenie to zastępczy serwer logowania z czterema gotowymi osobami (port 8090), drugie to
+Pierwsze polecenie to zastępczy serwer logowania z pięcioma gotowymi osobami (port 8090), drugie to
 backend (port 8082). Potem uruchom frontend. Prawdziwe SekankoAuth też zadziała: jego profil lokalny
 ma klienta `venicevote`, więc wystarczy `AUTH_ISSUER=http://localhost:8080 make run`.
 
 `make auth` udaje też Discorda. Wiadomości wysłane przez bota zobaczysz pod
 `http://localhost:8090/discord/`.
 
-| Polecenie       | Co robi                                                                    |
-| --------------- | -------------------------------------------------------------------------- |
-| `make test`     | testy z wykrywaniem wyścigów                                               |
-| `make vet`      | formatowanie i analiza kodu                                                |
-| `make generate` | kod z `api/openapi.yaml` i zapytań SQL; uruchom po każdej ich zmianie      |
-| `make load`     | 200 połączeń w 20 pokojach; wypisuje opóźnienia i zużycie pamięci          |
+| Polecenie     | Co robi                                                                        |
+| ------------- | ------------------------------------------------------------------------------ |
+| `make test`   | testy: cały backend na prawdziwym porcie, z zastępczym logowaniem i Discordem  |
+| `make lint`   | styl, formatowanie i typy                                                      |
+| `make format` | poprawia formatowanie                                                          |
+| `make load`   | 200 połączeń w 20 pokojach; wypisuje, jak szybko dociera start koła            |
 
 ## Budowa
 
-| Katalog             | Zawartość                                                                  |
-| ------------------- | -------------------------------------------------------------------------- |
-| `api/openapi.yaml`  | kontrakt REST i wiadomości WebSocket, wspólny z frontendem i przyszłą aplikacją mobilną |
-| `internal/auth`     | logowanie OIDC, sesje, powiadomienia o usunięciu konta                     |
-| `internal/polls`    | ankiety, głosy, szablony                                                   |
-| `internal/wheel`    | udziały w kole i losowanie                                                 |
-| `internal/room`     | pokoje: obecność, gotowość, czat, wspólny start koła                       |
-| `internal/discord`  | klient API Discorda i treść wiadomości                                     |
-| `internal/announce` | podłączone serwery Discorda i wysyłanie wyników                            |
-| `internal/moderation` | zgłoszenia treści, decyzje administratora i uzasadnienia                 |
-| `internal/mail`     | kolejka e-maili i wysyłka przez SMTP                                       |
-| `internal/store`    | baza, migracje, kopie zapasowe                                             |
+`api/openapi.yaml` to kontrakt REST i wiadomości WebSocket, wspólny z frontendem i przyszłą aplikacją mobilną.
+Testy sprawdzają z nim każdą odpowiedź, więc po zmianie API popraw też ten plik.
+
+Program jest w folderze `venicevote`, podzielony na pakiety według tematów:
+
+| Pakiet        | Czym się zajmuje                                                                    |
+| ------------- | ----------------------------------------------------------------------------------- |
+| `core`        | narzędzia bez wiedzy o ankietach: ustawienia, błędy, limity, szyfrowanie            |
+| `database`    | baza SQLite i jej zmiany (`migrations`)                                             |
+| `mail`        | kolejka e-maili i serwer SMTP                                                       |
+| `web`         | serwer HTTP i bramka: pochodzenie żądania, sesja, limity                            |
+| `accounts`    | logowanie przez SekankoAuth, sesje, osoby                                           |
+| `polls`       | ankiety: tworzenie, głosowanie, listy, losowanie wyniku                             |
+| `templates`   | szablony ankiet                                                                     |
+| `live`        | sygnały o zmianach na listach ankiet, np. o nowym zaproszeniu                       |
+| `rooms`       | pokoje: obecność, gotowość, czat, wspólny start koła                                |
+| `discord`     | podłączone serwery Discorda i wysyłanie wyników                                     |
+| `moderation`  | zgłoszenia treści i decyzje administratora                                          |
+| `erasure`     | usuwanie danych kont skasowanych w SekankoAuth                                      |
+| `maintenance` | kopie zapasowe i sprzątanie bazy                                                    |
+
+W pakietach powtarzają się te same nazwy plików: `routes.py` to adresy API, `models.py` to dane wymieniane
+z klientami, a `service.py` to główna logika. Testy w folderze `tests` mają taki sam układ.
+
+Ankiety są największe, więc ich logika jest w kilku plikach:
+
+| Plik w `polls`  | Zawartość                                                                  |
+| --------------- | -------------------------------------------------------------------------- |
+| `access.py`     | kto co widzi i co może                                                     |
+| `management.py` | co robi właściciel: tworzy, zmienia, zaprasza, zamyka, anuluje             |
+| `voting.py`     | co robią pozostali: głosują, dołączają, obserwują, odrzucają zaproszenie   |
+| `draws.py`      | kiedy koło rusza i jaki jest wynik; samo liczenie jest w `wheel.py`        |
+| `validation.py` | sprawdzanie danych ankiety i szablonu                                      |
+| `repository.py` | zapytania do bazy; listy ankiet są w `listing.py`                          |
+| `events.py`     | o czym ankiety mówią reszcie aplikacji                                     |
+
+Na samej górze zostały trzy pliki: `container.py` tworzy wszystkie usługi i łączy je ze sobą, `app.py` składa
+z nich aplikację FastAPI, a `__main__.py` ją uruchamia.
+
+Pakiet korzysta tylko z tych, które w pierwszej tabeli stoją nad nim. Pilnuje tego `tests/test_packages.py`.
+Gdy informacja ma pójść w drugą stronę, np. ankieta zmieniła się i pokój ma to pokazać, pakiet nadaje sygnał
+z `events.py`, a `container.py` ustala, kto go słucha.
+
+Nowa część aplikacji to:
+
+1. folder z plikami `models.py`, `service.py` i `routes.py`,
+2. usługa utworzona w `container.py`,
+3. trasy dopisane do `PARTS` w `app.py`,
+4. miejsce na liście `ORDER` w `tests/test_packages.py`,
+5. opis nowych tras w `api/openapi.yaml`.
+
+Folder `dev` to narzędzia lokalne: zastępcze SekankoAuth i Discord oraz test obciążenia.
 
 Zasady, które łatwo zepsuć:
 
 - Każda osoba ma równy udział: kto wybiera trzy opcje, daje każdej 1/3 swojego udziału. Opcje
   specjalne zabierają swój procent całego koła, reszta należy do graczy.
 - Wynik losuje i zapisuje backend, zanim koło ruszy. Przeglądarki tylko go odtwarzają.
-- Pokoje żyją w pamięci, dlatego działa jedna instancja programu naraz.
+- Obserwator widzi pokój i głosy, ale nie głosuje i nie liczy się do frekwencji. Skoro widzi cudze głosy, może
+  zacząć głosować tylko do pierwszego oddanego głosu. Dotyczy to też właściciela, który nie głosuje.
+- Pokoje żyją w pamięci, dlatego działa jedna instancja programu naraz, z jednym procesem.
+- Wewnątrz `store.tx()` nie wolno używać `await`: baza ma jedno połączenie, a transakcja musi skończyć się,
+  zanim ruszy cokolwiek innego.
+- Każda nowa trasa wymaga zalogowania. Wyjątki wypisuje `PUBLIC` w `web/gate.py`.
+- Zmiana bazy to nowy plik w `database/migrations` z następnym numerem. Program wykona go sam przy starcie.
+- Link `/invite/…` dopisuje do głosujących każdego, kto go otworzy, dopóki zapisy są otwarte. W prywatnej
+  ankiecie dostaje go z API tylko właściciel.
 
 ## Wdrożenie
 
