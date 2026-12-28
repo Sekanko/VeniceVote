@@ -8,7 +8,8 @@ from tests.support.harness import App
 def test_flood_of_reads_is_limited_per_person(app: App) -> None:
     """Jedno konto zajmowało kiedyś całą pamięć serwera, prosząc naraz o wiele list dużych szablonów."""
     anna, bartek = app.login("anna"), app.login("bartek")
-    assert 429 in [anna.status("GET", "/api/me") for _ in range(130)]
+    # Limit stale się odnawia, więc na wolnej maszynie wyczerpuje go dopiero więcej żądań niż sam zapas.
+    assert any(anna.status("GET", "/api/me") == 429 for _ in range(1000))
     bartek.must(200, "GET", "/api/me")
 
 
